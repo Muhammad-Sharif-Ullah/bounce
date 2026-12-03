@@ -199,10 +199,15 @@ phone — the number is already filled in.
   own dialer, in which case DroidBridge opens the dialer instead.
 - Replies only work for apps that publish a `RemoteInput` action (WhatsApp,
   Messenger, Telegram, Signal, most SMS apps). Others show a clear error.
-- Notification content depends on what the app publishes; hiding previews
-  mirrors the title only.
 - Notification content depends on what the app publishes. Apps that hide
   message previews show only their title.
 - SMS is not read directly; message notifications are mirrored instead.
 - Traffic is plain TCP on your local network. Use USB if you do not trust the
   Wi-Fi network.
+
+## License
+
+MIT © 2026 Muhammad Sharif Ullah — see [LICENSE](LICENSE).
+
+You may use, modify and redistribute this project, including commercially.
+Keep the copyright notice with any copy or substantial portion of the code.
