@@ -1,5 +1,6 @@
 package com.droidbridge.app
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -43,6 +44,7 @@ class BridgeService : Service() {
     private var monitor: CallMonitor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var watchdog: PendingIntent? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -53,6 +55,7 @@ class BridgeService : Service() {
         BridgeState.status = "Starting…"
         startForegroundCompat(notification("Starting…"))
         acquireLocks()
+        scheduleWatchdog()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -71,6 +74,7 @@ class BridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        cancelWatchdog()
         releaseLocks()
         NotificationRelayService.sink = null
         monitor?.stop()
@@ -162,6 +166,7 @@ class BridgeService : Service() {
     }
 
     private fun stopBridge() {
+        cancelWatchdog()
         releaseLocks()
         NotificationRelayService.sink = null
         monitor?.stop()
@@ -190,8 +195,14 @@ class BridgeService : Service() {
         }
         if (wifiLock == null) {
             val wifi = applicationContext.getSystemService(WifiManager::class.java)
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
             wifiLock = wifi
-                ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "DroidBridge:wifi")
+                ?.createWifiLock(mode, "DroidBridge:wifi")
                 ?.apply {
                     setReferenceCounted(false)
                     acquire()
@@ -204,6 +215,31 @@ class BridgeService : Service() {
         wakeLock = null
         wifiLock?.let { if (it.isHeld) it.release() }
         wifiLock = null
+    }
+
+    // Watchdog restarts the bridge if the vendor kills the service.
+
+    private fun scheduleWatchdog() {
+        val alarm = getSystemService(AlarmManager::class.java) ?: return
+        val intent = Intent(this, WatchdogReceiver::class.java)
+        val pending = PendingIntent.getBroadcast(
+            this, 0, intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        watchdog = pending
+        val interval = 15 * 60 * 1000L
+        alarm.setInexactRepeating(
+            AlarmManager.RTC_WAKEUP,
+            System.currentTimeMillis() + interval,
+            interval,
+            pending
+        )
+    }
+
+    private fun cancelWatchdog() {
+        val pending = watchdog ?: return
+        getSystemService(AlarmManager::class.java)?.cancel(pending)
+        watchdog = null
     }
 
     // MARK: - Notification
@@ -241,7 +277,11 @@ class BridgeService : Service() {
 
     private fun startForegroundCompat(notification: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
