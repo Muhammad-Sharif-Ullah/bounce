@@ -1,0 +1,15 @@
+# macOS
+mac/.build/
+mac/build/
+.DS_Store
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.kotlin/
+
+# Tooling
+*.log
+.idea/

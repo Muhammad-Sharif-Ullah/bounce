@@ -1,0 +1,44 @@
+{
+  "configurations": [
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
+      "name": "Debug droidbridge (mac)",
+      "target": "droidbridge",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug droidbridge (mac)"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
+      "name": "Release droidbridge (mac)",
+      "target": "droidbridge",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release droidbridge (mac)"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
+      "name": "Debug DroidBridgeMenu (mac)",
+      "target": "DroidBridgeMenu",
+      "configuration": "debug",
+      "preLaunchTask": "swift: Build Debug DroidBridgeMenu (mac)"
+    },
+    {
+      "type": "swift",
+      "request": "launch",
+      "args": [],
+      "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
+      "name": "Release DroidBridgeMenu (mac)",
+      "target": "DroidBridgeMenu",
+      "configuration": "release",
+      "preLaunchTask": "swift: Build Release DroidBridgeMenu (mac)"
+    }
+  ]
+}
