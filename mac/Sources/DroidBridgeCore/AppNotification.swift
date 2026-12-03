@@ -1,0 +1,37 @@
+import Foundation
+
+/// A notification mirrored from an Android app.
+public struct AppNotification: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public var app: String
+    public var packageName: String
+    public var title: String
+    public var body: String
+    public var receivedAt: Date
+    public var notificationKey: String
+    public var canReply: Bool
+
+    public init(
+        id: UUID = UUID(),
+        app: String,
+        packageName: String,
+        title: String,
+        body: String,
+        receivedAt: Date = Date(),
+        notificationKey: String = "",
+        canReply: Bool = false
+    ) {
+        self.id = id
+        self.app = app
+        self.packageName = packageName
+        self.title = title
+        self.body = body
+        self.receivedAt = receivedAt
+        self.notificationKey = notificationKey
+        self.canReply = canReply
+    }
+
+    public var headline: String {
+        title.isEmpty ? app : title
+    }
+}

@@ -1,0 +1,211 @@
+import Foundation
+
+/// State of a phone call as reported by the Android bridge.
+public enum CallState: String, Codable, Sendable {
+    case ringing
+    case answered
+    case ended
+    case missed
+}
+
+/// A single newline-delimited JSON message on the bridge protocol.
+public struct BridgeMessage: Codable, Sendable {
+    public var v: Int?
+    public var type: String
+    public var state: CallState?
+    public var number: String?
+    public var name: String?
+    public var device: String?
+    public var android: String?
+    public var transport: String?
+    public var ts: Double?
+    public var durationSec: Int?
+    public var app: String?
+    public var title: String?
+    public var body: String?
+    public var package: String?
+    public var key: String?
+    public var action: String?
+    public var text: String?
+    public var ok: Bool?
+    public var message: String?
+    public var canReply: Bool?
+
+    public init(
+        v: Int? = 1,
+        type: String,
+        state: CallState? = nil,
+        number: String? = nil,
+        name: String? = nil,
+        device: String? = nil,
+        android: String? = nil,
+        transport: String? = nil,
+        ts: Double? = nil,
+        durationSec: Int? = nil,
+        app: String? = nil,
+        title: String? = nil,
+        body: String? = nil,
+        package: String? = nil,
+        key: String? = nil,
+        action: String? = nil,
+        text: String? = nil,
+        ok: Bool? = nil,
+        message: String? = nil,
+        canReply: Bool? = nil
+    ) {
+        self.v = v
+        self.type = type
+        self.state = state
+        self.number = number
+        self.name = name
+        self.device = device
+        self.android = android
+        self.transport = transport
+        self.ts = ts
+        self.durationSec = durationSec
+        self.app = app
+        self.title = title
+        self.body = body
+        self.package = package
+        self.key = key
+        self.action = action
+        self.text = text
+        self.ok = ok
+        self.message = message
+        self.canReply = canReply
+    }
+
+    public func encodedLine() -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(self)) ?? Data()
+        return data + Data([0x0A])
+    }
+}
+
+/// Splits a byte stream into newline-delimited JSON strings.
+public struct LineFramer {
+    private var buffer = Data()
+    private let maxBuffer = 1_000_000
+
+    public init() {}
+
+    public mutating func append(_ data: Data) -> [String] {
+        buffer.append(data)
+        var lines: [String] = []
+        while let newline = buffer.firstIndex(of: 0x0A) {
+            let lineData = buffer[buffer.startIndex..<newline]
+            var line = String(decoding: lineData, as: UTF8.self)
+            if line.hasSuffix("\r") { line.removeLast() }
+            if !line.trimmingCharacters(in: .whitespaces).isEmpty {
+                lines.append(line)
+            }
+            buffer.removeSubrange(buffer.startIndex...newline)
+        }
+        if buffer.count > maxBuffer { buffer.removeAll(keepingCapacity: false) }
+        return lines
+    }
+}
+
+public struct Peer: Sendable, Hashable {
+    public let host: String
+
+    public init(host: String) {
+        self.host = host
+    }
+
+    /// adb reverse forwards the phone's localhost connection to the Mac's
+    /// localhost, so a loopback peer means the USB transport is in use.
+    public var transport: String {
+        (host == "127.0.0.1" || host == "::1" || host == "localhost") ? "usb" : "wifi"
+    }
+}
+
+public struct DeviceInfo: Sendable, Equatable {
+    public var name: String
+    public var android: String
+    public var transport: String
+
+    public init(name: String, android: String, transport: String) {
+        self.name = name
+        self.android = android
+        self.transport = transport
+    }
+}
+
+public struct CallRecord: Identifiable, Sendable, Equatable {
+    public let id: UUID
+    public var number: String
+    public var name: String?
+    public var state: CallState
+    public var startedAt: Date
+    public var endedAt: Date?
+    public var duration: Int?
+    public var device: String?
+    public var transport: String
+
+    public init(
+        id: UUID = UUID(),
+        number: String,
+        name: String? = nil,
+        state: CallState,
+        startedAt: Date = Date(),
+        endedAt: Date? = nil,
+        duration: Int? = nil,
+        device: String? = nil,
+        transport: String
+    ) {
+        self.id = id
+        self.number = number
+        self.name = name
+        self.state = state
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.duration = duration
+        self.device = device
+        self.transport = transport
+    }
+
+    public var displayNumber: String {
+        PhoneNumber.pretty(number)
+    }
+}
+
+public enum PhoneNumber {
+    /// Formats common US-style numbers and otherwise returns the raw value.
+    public static func pretty(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "Unknown number" }
+        let digits = raw.filter(\.isNumber)
+        if raw.hasPrefix("+") {
+            if digits.count == 11, digits.hasPrefix("1") {
+                let area = digits.dropFirst().prefix(3)
+                let mid = digits.dropFirst(4).prefix(3)
+                let last = digits.suffix(4)
+                return "+1 (\(area)) \(mid)-\(last)"
+            }
+            return raw
+        }
+        if digits.count == 10 {
+            let area = digits.prefix(3)
+            let mid = digits.dropFirst(3).prefix(3)
+            let last = digits.suffix(4)
+            return "(\(area)) \(mid)-\(last)"
+        }
+        if digits.count == 11, digits.hasPrefix("1") {
+            let area = digits.dropFirst().prefix(3)
+            let mid = digits.dropFirst(4).prefix(3)
+            let last = digits.suffix(4)
+            return "+1 (\(area)) \(mid)-\(last)"
+        }
+        return raw
+    }
+
+    public static func durationText(_ seconds: Int) -> String {
+        if seconds < 60 { return "\(seconds)s" }
+        let minutes = seconds / 60
+        let rest = seconds % 60
+        if minutes < 60 { return rest == 0 ? "\(minutes)m" : "\(minutes)m \(rest)s" }
+        let hours = minutes / 60
+        return "\(hours)h \(minutes % 60)m"
+    }
+}
