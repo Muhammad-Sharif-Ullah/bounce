@@ -12,6 +12,8 @@ Android phone  ──USB (adb reverse) or Wi-Fi (auto-discovery)──▶  Mac
 
 ## What you get
 
+- **Starts with your Mac** — the menu bar app installs a login item on first
+  launch, and the Android service returns after a reboot.
 - **Live call alert** — floating red card on the Mac with the caller number
   the moment the phone rings, plus a loud looping ringtone that keeps
   going until the call is answered, declined or ends.
@@ -76,8 +78,10 @@ Open **DroidBridge** on the phone and tap **Start bridge**. Grant phone
 permissions when asked (call state + call log are needed to read the number).
 
 Tap **Allow background running** so Android keeps the Wi-Fi link alive while
-the screen is off. The app holds a wake lock and a high-performance Wi-Fi lock
-for the same reason.
+the screen is off. The bridge runs as a `connectedDevice` foreground service
+(no 6-hour limit), holds a partial wake lock and a low-latency Wi-Fi lock, and
+a 15-minute watchdog restarts it if the vendor kills it. The service also
+starts by itself after a reboot or an app update.
 
 For app notifications, tap **Open notification access** in the app and allow
 DroidBridge under **Settings → Notifications → Device & app notifications**
