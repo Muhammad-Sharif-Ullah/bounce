@@ -19,11 +19,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wireModel()
         model.start()
         updateStatusIcon()
+        installLoginItemIfNeeded()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         stopRinging()
         model.stop()
+    }
+
+    /// Writes a LaunchAgent so the menu bar app returns after a restart.
+    private func installLoginItemIfNeeded() {
+        let bundlePath = Bundle.main.bundlePath
+        guard bundlePath.hasSuffix(".app") else { return }
+
+        let fileManager = FileManager.default
+        let directory = fileManager.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
+        let plistURL = directory.appendingPathComponent("me.sharifullah.droidbridge.plist")
+
+        if let existing = NSDictionary(contentsOf: plistURL) as? [String: Any],
+           let arguments = existing["ProgramArguments"] as? [String],
+           arguments.last == bundlePath {
+            return
+        }
+
+        let plist: [String: Any] = [
+            "Label": "me.sharifullah.droidbridge",
+            "ProgramArguments": ["/usr/bin/open", bundlePath],
+            "RunAtLoad": true,
+            "ProcessType": "Interactive"
+        ]
+        guard let data = try? PropertyListSerialization.data(
+            fromPropertyList: plist,
+            format: .xml,
+            options: 0
+        ) else { return }
+
+        do {
+            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: plistURL, options: .atomic)
+            NSLog("DroidBridge: launch at login installed")
+        } catch {
+            NSLog("DroidBridge: launch at login failed: %@", error.localizedDescription)
+        }
     }
 
     // MARK: - Setup
