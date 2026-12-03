@@ -1,0 +1,887 @@
+import SwiftUI
+import Combine
+import DroidBridgeCore
+
+private enum Theme {
+    static let green = Color(red: 0.29, green: 0.85, blue: 0.51)
+    static let red = Color(red: 0.94, green: 0.27, blue: 0.33)
+    static let amber = Color(red: 0.98, green: 0.72, blue: 0.25)
+    static let blue = Color(red: 0.42, green: 0.68, blue: 1.0)
+    static let card = Color(nsColor: .controlBackgroundColor)
+}
+
+private let relativeFormatter: RelativeDateTimeFormatter = {
+    let formatter = RelativeDateTimeFormatter()
+    formatter.unitsStyle = .abbreviated
+    return formatter
+}()
+
+// MARK: - Menu bar popover
+
+struct PopoverView: View {
+    @ObservedObject var model: BridgeModel
+    var onQuit: () -> Void
+
+    @State private var tab: Tab = .calls
+    @State private var expandedNotifications: Set<UUID> = []
+    @State private var replyDrafts: [UUID: String] = [:]
+
+    private enum Tab: Hashable {
+        case calls
+        case apps
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            if let call = model.activeCall {
+                activeCallBanner(call)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+            }
+            if model.isConnected {
+                connectedBody
+            } else {
+                waitingBody
+            }
+            Divider()
+            footer
+        }
+        .frame(width: 380, height: 520)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onChange(of: tab) { value in
+            if value == .apps { model.markNotificationsRead() }
+        }
+        .onReceive(model.$notifications) { _ in
+            if tab == .apps { model.markNotificationsRead() }
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.green.opacity(0.16))
+                Image(systemName: "iphone.gen3")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(Theme.green)
+            }
+            .frame(width: 40, height: 40)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("DroidBridge")
+                    .font(.system(size: 15, weight: .semibold))
+                Text(model.connectionSummary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Circle()
+                .fill(model.isConnected ? Theme.green : Color.secondary.opacity(0.35))
+                .frame(width: 8, height: 8)
+                .shadow(color: model.isConnected ? Theme.green.opacity(0.7) : .clear, radius: 4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: Live call
+
+    private func activeCallBanner(_ call: CallRecord) -> some View {
+        let ringing = call.state == .ringing
+        let tint = ringing ? Theme.red : Theme.green
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: ringing ? "phone.arrow.down.left.circle.fill" : "phone.circle.fill")
+                    .font(.system(size: 24))
+                    .foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(ringing ? "Incoming call" : "On call")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(tint)
+                    Text(call.displayNumber)
+                        .font(.system(size: 16, weight: .semibold, design: .rounded))
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    copy(call.number)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                }
+                .buttonStyle(.borderless)
+                .help("Copy number")
+
+                Button {
+                    model.hangUpCall()
+                } label: {
+                    Image(systemName: "phone.down.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(Theme.red, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help(ringing ? "Decline call" : "Hang up")
+
+                if ringing {
+                    Button {
+                        model.answerCall()
+                    } label: {
+                        Image(systemName: "phone.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Theme.green, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Answer call")
+                }
+            }
+            if let status = model.commandStatus {
+                Text(status)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+        }
+        .padding(10)
+        .background(tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(tint.opacity(0.25))
+        )
+    }
+
+    // MARK: Connected
+
+    private var connectedBody: some View {
+        VStack(spacing: 0) {
+            deviceRow
+            tabPicker
+            if tab == .calls {
+                callsList
+            } else {
+                notificationsList
+            }
+        }
+    }
+
+    private var deviceRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "iphone")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Text(model.device?.name ?? "Android")
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+            Text("Android \(model.device?.android ?? "?")")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Text((model.device?.transport ?? "—").uppercased())
+                .font(.system(size: 9, weight: .bold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Theme.green.opacity(0.14), in: Capsule())
+                .foregroundStyle(Theme.green)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.card.opacity(0.5))
+    }
+
+    private var tabPicker: some View {
+        Picker("", selection: $tab) {
+            Text("Calls").tag(Tab.calls)
+            Text(appsTabLabel).tag(Tab.apps)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 2)
+    }
+
+    private var appsTabLabel: String {
+        model.unreadNotifications > 0 ? "Apps · \(model.unreadNotifications)" : "Apps"
+    }
+
+    private var callsList: some View {
+        VStack(spacing: 0) {
+            listHeader(title: "Recent calls", count: model.history.count, canClear: !model.history.isEmpty) {
+                model.clearHistory()
+            }
+            if model.history.isEmpty {
+                emptyState(
+                    symbol: "phone.badge.checkmark",
+                    title: "No calls yet",
+                    subtitle: "Incoming calls show up here and as an alert."
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(model.history) { record in
+                            CallRow(
+                                record: record,
+                                onCallBack: { model.callBack(record.number) },
+                                onDelete: { model.removeHistory(record.id) }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+    }
+
+    private var notificationsList: some View {
+        VStack(spacing: 0) {
+            listHeader(
+                title: "App notifications",
+                count: model.notifications.count,
+                canClear: !model.notifications.isEmpty
+            ) {
+                model.clearNotifications()
+            }
+            if model.notifications.isEmpty {
+                emptyState(
+                    symbol: "bell.slash",
+                    title: "No app notifications",
+                    subtitle: "Enable notification access on the phone to mirror WhatsApp, Messenger and others."
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(model.notifications) { item in
+                            notificationRow(item)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
+            }
+        }
+    }
+
+    private func listHeader(
+        title: String,
+        count: Int,
+        canClear: Bool,
+        clear: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text("\(count)")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.tertiary)
+            Spacer()
+            if canClear {
+                Button("Clear", action: clear)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+    }
+
+    private func emptyState(symbol: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 26))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+            Text(subtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 30)
+    }
+
+    // MARK: Waiting
+
+    private var waitingBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Waiting for your phone")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Start DroidBridge on Android. It reconnects automatically.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            step(
+                number: 1,
+                title: "USB",
+                detail: "adb reverse tcp:8765 tcp:8765",
+                symbol: "cable.connector"
+            )
+            step(
+                number: 2,
+                title: "Wi-Fi",
+                detail: "Same network. The phone finds this Mac automatically.",
+                symbol: "wifi"
+            )
+            step(
+                number: 3,
+                title: "Listening",
+                detail: "TCP \(model.port) · discovery UDP 8766",
+                symbol: "antenna.radiowaves.left.and.right"
+            )
+
+            if let error = model.lastError {
+                Text(error)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func step(number: Int, title: String, detail: String, symbol: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(Color.secondary.opacity(0.12))
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 26, height: 26)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(number). \(title)")
+                    .font(.system(size: 12, weight: .medium))
+                Text(detail)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    // MARK: Footer
+
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Toggle(isOn: $model.soundEnabled) {
+                Label("Sound", systemImage: "speaker.wave.2")
+                    .font(.system(size: 11))
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+
+            Spacer()
+
+            Button("Quit") {
+                onQuit()
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 11))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func copy(_ text: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+}
+
+// MARK: - Call row
+
+private struct CallRow: View {
+    let record: CallRecord
+    var onCallBack: () -> Void
+    var onDelete: () -> Void
+
+    private var tint: Color {
+        switch record.state {
+        case .ringing: return Theme.red
+        case .answered: return Theme.green
+        case .missed: return Theme.amber
+        case .ended: return .secondary
+        }
+    }
+
+    private var symbol: String {
+        switch record.state {
+        case .ringing: return "phone.arrow.down.left"
+        case .answered: return "phone.fill"
+        case .missed: return "phone.down.fill"
+        case .ended: return "phone.down"
+        }
+    }
+
+    private var stateText: String {
+        switch record.state {
+        case .ringing: return "ringing"
+        case .answered: return "answered"
+        case .missed: return "missed"
+        case .ended: return "ended"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(tint.opacity(0.13))
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: 30, height: 30)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(record.displayNumber)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                Text("\(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            if record.state == .ringing {
+                Text("LIVE")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Theme.red)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Theme.red.opacity(0.12), in: Capsule())
+            } else if record.state == .missed {
+                Button(action: onCallBack) {
+                    Label("Call back", systemImage: "phone.arrow.up.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Theme.amber.opacity(0.13), in: Capsule())
+                }
+                .buttonStyle(.plain)
+            } else if let duration = record.duration, duration > 0 {
+                Text(PhoneNumber.durationText(duration))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .background(Color.secondary.opacity(0.001))
+        .contextMenu {
+            Button("Call back", action: onCallBack)
+            Button("Copy number") {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(record.number, forType: .string)
+            }
+            Divider()
+            Button("Delete", action: onDelete)
+        }
+    }
+}
+
+// MARK: - Notification row
+
+extension PopoverView {
+    private func notificationRow(_ item: AppNotification) -> some View {
+        let isExpanded = expandedNotifications.contains(item.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Theme.blue.opacity(0.14))
+                    Image(systemName: "bell.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.blue)
+                }
+                .frame(width: 30, height: 30)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(item.app.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .tracking(0.5)
+                            .foregroundStyle(Theme.blue)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    if !item.title.isEmpty {
+                        Text(item.title)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    if !isExpanded, !item.body.isEmpty {
+                        Text(item.body)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                toggleExpanded(item.id)
+            }
+
+            if isExpanded {
+                if !item.body.isEmpty {
+                    Text(item.body)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .padding(.leading, 40)
+                }
+                if item.canReply {
+                    HStack(spacing: 6) {
+                        TextField("Reply…", text: replyBinding(item))
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11.5))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                            .onSubmit { sendReply(item) }
+                        Button("Send") { sendReply(item) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled((replyDrafts[item.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .padding(.leading, 40)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .contextMenu {
+            Button("Copy") {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let text = item.title.isEmpty ? item.body : "\(item.title)\n\(item.body)"
+                pasteboard.setString(text, forType: .string)
+            }
+            Divider()
+            Button("Delete") { model.removeNotification(item.id) }
+        }
+    }
+
+    private func toggleExpanded(_ id: UUID) {
+        if expandedNotifications.contains(id) {
+            expandedNotifications.remove(id)
+        } else {
+            expandedNotifications.insert(id)
+        }
+    }
+
+    private func replyBinding(_ item: AppNotification) -> Binding<String> {
+        Binding(
+            get: { replyDrafts[item.id] ?? "" },
+            set: { replyDrafts[item.id] = $0 }
+        )
+    }
+
+    private func sendReply(_ item: AppNotification) {
+        let text = (replyDrafts[item.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        model.reply(to: item, text: text)
+        replyDrafts[item.id] = ""
+    }
+}
+
+// MARK: - Floating call alert
+
+struct IncomingCallView: View {
+    let call: CallRecord
+    let device: DeviceInfo?
+    let onDismiss: () -> Void
+    let onCopy: () -> Void
+    let onAnswer: () -> Void
+    let onDecline: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Image(systemName: "phone.arrow.down.left.circle.fill")
+                    .font(.system(size: 20))
+                Text("INCOMING CALL")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.4)
+                Spacer()
+                Text((device?.transport ?? call.transport).uppercased())
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.8)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.white.opacity(0.16), in: Capsule())
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 22, height: 22)
+                        .background(.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .help("Hide alert")
+            }
+            .foregroundStyle(.white.opacity(0.92))
+
+            Text(call.displayNumber)
+                .font(.system(size: 29, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+
+            HStack(spacing: 8) {
+                if let device {
+                    Text("\(device.name) · Android \(device.android)")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button("Copy", action: onCopy)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.14), in: Capsule())
+                Button(action: onDecline) {
+                    Label("Decline", systemImage: "phone.down.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Button(action: onAnswer) {
+                    Label("Answer", systemImage: "phone.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Color(red: 0.05, green: 0.42, blue: 0.22))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6)
+                        .background(.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(18)
+        .frame(width: 380, height: 168, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.82, green: 0.16, blue: 0.24),
+                            Color(red: 0.48, green: 0.04, blue: 0.12)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.14))
+        )
+        .padding(12)
+    }
+}
+
+// MARK: - Floating missed call card
+
+struct MissedCallView: View {
+    let call: CallRecord
+    let onCallBack: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Image(systemName: "phone.down.fill")
+                    .font(.system(size: 15))
+                Text("MISSED CALL")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.3)
+                Spacer()
+                Text(relativeFormatter.localizedString(for: call.startedAt, relativeTo: Date()))
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.white.opacity(0.6))
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 20, height: 20)
+                        .background(.white.opacity(0.13), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .foregroundStyle(.white.opacity(0.92))
+
+            Text(call.displayNumber)
+                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+
+            HStack(spacing: 8) {
+                Spacer()
+                Button(action: onCallBack) {
+                    Label("Call back", systemImage: "phone.arrow.up.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Color(red: 0.23, green: 0.13, blue: 0.02))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(.white, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Button("Dismiss", action: onDismiss)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+        }
+        .padding(16)
+        .frame(width: 380, height: 152, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.72, green: 0.47, blue: 0.10),
+                            Color(red: 0.42, green: 0.25, blue: 0.03)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.12))
+        )
+        .padding(12)
+    }
+}
+
+// MARK: - Floating notification banner
+
+struct NotificationView: View {
+    let item: AppNotification
+    let onDismiss: () -> Void
+    let onCopy: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "bell.badge.fill")
+                    .font(.system(size: 14))
+                Text("NOTIFICATION")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.3)
+                Spacer()
+                Text(item.app.isEmpty ? "APP" : item.app.uppercased())
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.7)
+                    .lineLimit(1)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.white.opacity(0.14), in: Capsule())
+            }
+            .foregroundStyle(.white.opacity(0.9))
+
+            Text(item.headline)
+                .font(.system(size: 15.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+
+            if !item.body.isEmpty {
+                Text(item.body)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer()
+                Button("Copy", action: onCopy)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.14), in: Capsule())
+                Button("Dismiss", action: onDismiss)
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.08, green: 0.11, blue: 0.17))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(.white, in: Capsule())
+            }
+        }
+        .padding(16)
+        .frame(width: 380, height: 152, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.14, green: 0.19, blue: 0.28),
+                            Color(red: 0.05, green: 0.08, blue: 0.13)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.white.opacity(0.12))
+        )
+        .padding(12)
+    }
+}

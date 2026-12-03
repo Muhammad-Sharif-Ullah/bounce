@@ -1,0 +1,187 @@
+import AppKit
+import Combine
+import SwiftUI
+import DroidBridgeCore
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let model = BridgeModel()
+    private var statusItem: NSStatusItem!
+    private var popover: NSPopover!
+    private var alertPanel: IncomingCallPanel?
+    private var notificationPanel: NotificationPanel?
+    private var missedPanel: MissedCallPanel?
+    private let ringtone = RingtonePlayer()
+    private var cancellables = Set<AnyCancellable>()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupStatusItem()
+        setupPopover()
+        wireModel()
+        model.start()
+        updateStatusIcon()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        stopRinging()
+        model.stop()
+    }
+
+    // MARK: - Setup
+
+    private func setupStatusItem() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = statusItem.button else { return }
+        button.image = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: "DroidBridge")
+        button.image?.isTemplate = true
+        button.imagePosition = .imageOnly
+        button.target = self
+        button.action = #selector(togglePopover)
+        button.sendAction(on: [.leftMouseUp])
+        button.toolTip = "DroidBridge — waiting for phone"
+    }
+
+    private func setupPopover() {
+        popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        popover.contentSize = NSSize(width: 380, height: 520)
+        popover.contentViewController = NSHostingController(
+            rootView: PopoverView(model: model, onQuit: { NSApp.terminate(nil) })
+        )
+    }
+
+    private func wireModel() {
+        model.onRinging = { [weak self] call in
+            self?.handleRinging(call)
+        }
+        model.onCallChanged = { [weak self] call in
+            self?.handleCallChanged(call)
+        }
+        model.onNotification = { [weak self] item in
+            self?.handleNotification(item)
+        }
+        model.objectWillChange
+            .sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.updateStatusIcon()
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    // MARK: - Status item
+
+    @objc private func togglePopover() {
+        guard let button = statusItem.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            model.markNotificationsRead()
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+    }
+
+    private func updateStatusIcon() {
+        guard let button = statusItem.button else { return }
+        if model.activeCall == nil {
+            alertPanel?.hide()
+            stopRinging()
+        }
+        let ringing = model.activeCall?.state == .ringing
+        let symbol = ringing ? "phone.arrow.down.left" : (model.isConnected ? "phone.fill" : "phone")
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DroidBridge")
+        button.image?.isTemplate = true
+        if let device = model.device {
+            button.toolTip = ringing
+                ? "Incoming call from \(model.activeCall?.displayNumber ?? "unknown")"
+                : "DroidBridge — \(device.name) via \(device.transport.uppercased())"
+        } else {
+            button.toolTip = "DroidBridge — waiting for phone"
+        }
+    }
+
+    // MARK: - Call alerts
+
+    private func handleRinging(_ call: CallRecord) {
+        NSLog("DroidBridge: ringing %@ via %@", call.number, call.transport)
+        notificationPanel?.hide()
+        missedPanel?.hide()
+        updateStatusIcon()
+        if alertPanel == nil { alertPanel = IncomingCallPanel() }
+        alertPanel?.show(
+            call: call,
+            device: model.device,
+            onDismiss: { [weak self] in
+                self?.alertPanel?.hide()
+                self?.stopRinging()
+            },
+            onCopy: {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.setString(call.number, forType: .string)
+            },
+            onAnswer: { [weak self] in
+                self?.model.answerCall()
+            },
+            onDecline: { [weak self] in
+                self?.model.hangUpCall()
+            }
+        )
+        if model.soundEnabled { ringtone.start() }
+    }
+
+    private func handleCallChanged(_ call: CallRecord) {
+        NSLog("DroidBridge: call %@ %@", call.state.rawValue, call.number)
+        updateStatusIcon()
+        if call.state != .ringing {
+            alertPanel?.hide()
+            stopRinging()
+        }
+        if call.state == .missed {
+            showMissedCall(call)
+        }
+    }
+
+    private func showMissedCall(_ call: CallRecord) {
+        if missedPanel == nil { missedPanel = MissedCallPanel() }
+        missedPanel?.show(
+            call: call,
+            onCallBack: { [weak self] in
+                self?.missedPanel?.hide()
+                self?.model.callBack(call.number)
+            },
+            onDismiss: { [weak self] in
+                self?.missedPanel?.hide()
+            }
+        )
+        if model.soundEnabled {
+            NSSound(named: NSSound.Name("Submarine"))?.play()
+        }
+    }
+
+    private func handleNotification(_ item: AppNotification) {
+        NSLog("DroidBridge: notification %@ — %@", item.app, item.headline)
+        if model.activeCall?.state == .ringing { return }
+        if notificationPanel == nil { notificationPanel = NotificationPanel() }
+        notificationPanel?.show(
+            item: item,
+            onDismiss: { [weak self] in
+                self?.notificationPanel?.hide()
+            },
+            onCopy: {
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                let text = item.title.isEmpty ? item.body : "\(item.title)\n\(item.body)"
+                pasteboard.setString(text, forType: .string)
+            }
+        )
+        if model.soundEnabled {
+            NSSound(named: NSSound.Name("Pop"))?.play()
+        }
+    }
+
+    private func stopRinging() {
+        ringtone.stop()
+    }
+}
