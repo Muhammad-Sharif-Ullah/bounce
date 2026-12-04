@@ -30,4 +30,18 @@ class PairingTest {
         assertNull(PairingUri.parse(url.replace("bounce://", "http://")))
         assertNull(PairingUri.parse(url.replace("fp=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "fp=AAEC")))
     }
+    @Test fun parseRejectsBadPort() {
+        assertNull(PairingUri.parse(url.replace("p=8765", "p=0")))
+        assertNull(PairingUri.parse(url.replace("p=8765", "p=65536")))
+        assertNull(PairingUri.parse(url.replace("p=8765", "p=-1")))
+        assertNull(PairingUri.parse(url.replace("p=8765", "p=")))
+        assertEquals(65535, PairingUri.parse(url.replace("p=8765", "p=65535"))!!.port)
+        assertEquals(1, PairingUri.parse(url.replace("p=8765", "p=1"))!!.port)
+    }
+    @Test fun parseRejectsNoHosts() {
+        assertNull(PairingUri.parse(url.replace("h=192.168.1.5,10.0.0.2", "h=")))
+        assertNull(PairingUri.parse(url.replace("h=192.168.1.5,10.0.0.2", "h=,")))
+        assertNull(PairingUri.parse(url.replace("h=192.168.1.5,10.0.0.2&", "")))
+        assertEquals(listOf("10.0.0.2"), PairingUri.parse(url.replace("h=192.168.1.5,10.0.0.2", "h=,10.0.0.2"))!!.hosts)
+    }
 }

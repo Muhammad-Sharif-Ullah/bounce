@@ -37,6 +37,19 @@ class BounceService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, BounceService::class.java))
         }
+
+        /**
+         * Restarts the client's candidate loop at once with its backoff reset, after a Mac was
+         * paired or forgotten. Does nothing if the bridge is not running. Off the main thread,
+         * since closing a TLS socket writes to the network.
+         */
+        fun reconnect() {
+            val client = instance?.client ?: return
+            Thread({ client.reconnect() }, "bounce-reconnect").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     private lateinit var prefs: Prefs

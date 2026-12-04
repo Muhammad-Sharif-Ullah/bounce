@@ -39,6 +39,20 @@
             </intent-filter>
         </activity>
 
+        <!-- QR pairing: the Mac's QR code is a bounce://pair link, opened by the camera app. -->
+        <activity
+            android:name=".PairActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="bounce" android:host="pair" />
+            </intent-filter>
+        </activity>
+
         <service
             android:name=".BounceService"
             android:exported="false"

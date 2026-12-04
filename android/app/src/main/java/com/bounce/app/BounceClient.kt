@@ -46,6 +46,10 @@ class BounceClient(
     /** Set by [pump] once the current link proved itself; read by [loop] however pump ended. */
     @Volatile private var linkEstablished = false
     private var thread: Thread? = null
+    /** Set by [reconnect]: drop the current link and start a fresh round with the backoff reset. */
+    @Volatile private var restart = false
+    /** [sleepQuietly] waits on this so [reconnect] can cut a backoff short. */
+    private val wake = Object()
 
     fun start() {
         if (running) return
@@ -63,6 +67,18 @@ class BounceClient(
         queue.clear()
         thread?.interrupt()
         thread = null
+    }
+
+    /**
+     * Drops the current link (or attempt) and starts a new round of candidates at once, with the
+     * backoff reset. Called after pairing or forgetting a Mac.
+     */
+    fun reconnect() {
+        if (!running) return
+        restart = true
+        try { connecting?.close() } catch (_: Exception) {}
+        closeQuietly()
+        synchronized(wake) { wake.notifyAll() }
     }
 
     fun send(line: String) {
@@ -86,6 +102,10 @@ class BounceClient(
     private fun loop() {
         var backoff = MIN_BACKOFF_MS
         while (running) {
+            if (restart) {
+                restart = false
+                backoff = MIN_BACKOFF_MS
+            }
             val macs = prefs.pairedMacs().all()
             if (macs.isEmpty()) {
                 // Never fall back to an unpaired Mac; wait for pairing with the normal backoff.
@@ -97,7 +117,7 @@ class BounceClient(
             // Hosts whose TCP connect failed this round: trying another pin on them won't help.
             val unreachable = HashSet<String>()
             for (target in candidates(macs)) {
-                if (!running) break
+                if (!running || restart) break
                 if (target.host in unreachable) continue
                 linkEstablished = false
                 try {
@@ -190,7 +210,7 @@ class BounceClient(
         val opened = System.currentTimeMillis()
         var lastPing = opened
         var established = false
-        while (running && !disconnected) {
+        while (running && !disconnected && !restart) {
             val now = System.currentTimeMillis()
             if (!established && (heard.get() || now - opened >= ESTABLISHED_MS)) {
                 established = true
@@ -253,7 +273,7 @@ class BounceClient(
         val payload = JSONObject()
         payload.put("v", 2)
         payload.put("type", "hello")
-        payload.put("device", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
+        payload.put("device", Battery.deviceName())
         payload.put("android", Build.VERSION.RELEASE)
         payload.put("transport", target.transport)
         payload.put("deviceId", Battery.deviceId(context))
@@ -304,11 +324,15 @@ class BounceClient(
         socket = null
     }
 
+    /** Sleeps up to [millis]; returns early once [reconnect] asks for a new round. */
     private fun sleepQuietly(millis: Long) {
-        try {
-            Thread.sleep(millis)
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
+        synchronized(wake) {
+            if (restart) return
+            try {
+                wake.wait(millis)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 

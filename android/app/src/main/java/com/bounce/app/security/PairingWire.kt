@@ -1,0 +1,77 @@
+package com.bounce.app.security
+
+import com.bounce.app.PairedMacs
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+
+/**
+ * The pairing-connection messages (protocol v2). An untrusted connection may send only `pair`
+ * and `pair_confirm`; anything else (hello, ping) makes the Mac close it.
+ */
+object PairingWire {
+    /** The Mac drops a connection that sends or receives a longer line. */
+    const val MAX_LINE_BYTES = 256 * 1024
+
+    sealed class Reply {
+        /** Code mode: the Mac is showing its code; the phone computes the same one. */
+        object Code : Reply()
+        /** The Mac's user clicked Pair. Informational: the phone's user must still confirm. */
+        object MacConfirmed : Reply()
+        data class Paired(val name: String) : Reply()
+        data class Failed(val message: String) : Reply()
+    }
+
+    fun pairQr(proof: String, device: String, deviceId: String): String =
+        pair("qr", device, deviceId).put("proof", proof).toString()
+
+    fun pairCode(device: String, deviceId: String): String = pair("code", device, deviceId).toString()
+
+    fun confirm(ok: Boolean): String =
+        JSONObject().put("v", 2).put("type", "pair_confirm").put("ok", ok).toString()
+
+    /** A Mac reply that matters to pairing, or null for anything else. */
+    fun parse(line: String): Reply? {
+        val o = try { JSONObject(line) } catch (_: Exception) { return null }
+        return when (o.optString("type")) {
+            "pair_code" -> Reply.Code
+            "pair_confirm" -> if (o.optBoolean("ok", false)) Reply.MacConfirmed else null
+            "paired" -> if (o.optBoolean("ok", false)) Reply.Paired(o.optString("name"))
+                else Reply.Failed(o.optString("message"))
+            else -> null
+        }
+    }
+
+    /** USB loopback is never remembered: it is always tried anyway. */
+    fun hostsToStore(host: String): List<String> = if (PairedMacs.isLoopback(host)) emptyList() else listOf(host)
+
+    private fun pair(mode: String, device: String, deviceId: String): JSONObject =
+        JSONObject().put("v", 2).put("type", "pair").put("mode", mode)
+            .put("device", device).put("deviceId", deviceId)
+}
+
+/**
+ * Splits a byte stream into UTF-8 lines (LF or CRLF). Keeps partial input between [feed] calls,
+ * so a read that times out loses nothing.
+ */
+class LineSplitter(private val maxLine: Int = PairingWire.MAX_LINE_BYTES) {
+    private val pending = ByteArrayOutputStream()
+
+    /** Feeds `bytes[0 until count]` and returns the lines it completed. Throws past [maxLine]. */
+    fun feed(bytes: ByteArray, count: Int): List<String> {
+        val lines = ArrayList<String>()
+        for (i in 0 until count) {
+            val b = bytes[i]
+            if (b == '\n'.code.toByte()) {
+                var line = pending.toByteArray()
+                if (line.isNotEmpty() && line.last() == '\r'.code.toByte()) line = line.copyOf(line.size - 1)
+                lines += String(line, Charsets.UTF_8)
+                pending.reset()
+            } else {
+                if (pending.size() >= maxLine) throw IOException("Line longer than $maxLine bytes")
+                pending.write(b.toInt())
+            }
+        }
+        return lines
+    }
+}

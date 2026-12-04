@@ -2,6 +2,7 @@ package com.bounce.app
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,14 +30,14 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
     companion object {
-        private const val COLOR_BG = 0xFF0B0F14.toInt()
-        private const val COLOR_CARD = 0xFF151B23.toInt()
-        private const val COLOR_TEXT = 0xFFE6EDF3.toInt()
-        private const val COLOR_MUTED = 0xFF8B98A5.toInt()
-        private const val COLOR_ACCENT = 0xFF3DDC84.toInt()
-        private const val COLOR_WARN_BG = 0xFF2A2214.toInt()
-        private const val COLOR_WARN = 0xFFF2C14E.toInt()
-        private const val COLOR_BUTTON = 0xFF1E2630.toInt()
+        internal const val COLOR_BG = 0xFF0B0F14.toInt()
+        internal const val COLOR_CARD = 0xFF151B23.toInt()
+        internal const val COLOR_TEXT = 0xFFE6EDF3.toInt()
+        internal const val COLOR_MUTED = 0xFF8B98A5.toInt()
+        internal const val COLOR_ACCENT = 0xFF3DDC84.toInt()
+        internal const val COLOR_WARN_BG = 0xFF2A2214.toInt()
+        internal const val COLOR_WARN = 0xFFF2C14E.toInt()
+        internal const val COLOR_BUTTON = 0xFF1E2630.toInt()
         private const val REQUEST_PERMISSIONS = 100
     }
 
@@ -52,6 +53,9 @@ class MainActivity : Activity() {
     private lateinit var notificationAccessText: TextView
     private lateinit var batteryText: TextView
     private lateinit var logView: TextView
+    private lateinit var pairedList: LinearLayout
+    /** The paired-Mac JSON the list was last built from; rebuilt only when it changes. */
+    private var shownPaired: String? = null
 
     private val askedPermissions = mutableSetOf<String>()
     private val handler = Handler(Looper.getMainLooper())
@@ -143,6 +147,8 @@ class MainActivity : Activity() {
         })
 
         root.addView(statusCard(), params(top = 20))
+        root.addView(sectionLabel("Paired Macs"), params(top = 22))
+        root.addView(pairedCard(), params(top = 10))
         root.addView(sectionLabel("Connection"), params(top = 22))
         root.addView(hostField(), params(top = 10))
         root.addView(portField(), params(top = 8))
@@ -165,8 +171,9 @@ class MainActivity : Activity() {
         root.addView(logView, params(top = 8))
 
         root.addView(TextView(this).apply {
-            text = "USB: adb reverse tcp:8765 tcp:8765\n" +
-                "Wi-Fi: phone and Mac on the same network, no setup needed."
+            text = "Pair once: on your Mac open Pair a phone, then scan its QR code with the camera or tap Pair with code.\n" +
+                "USB: adb reverse tcp:8765 tcp:8765\n" +
+                "Wi-Fi: phone and Mac on the same network; paired Macs are found automatically."
             setTextColor(COLOR_MUTED)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setPadding(0, dp(16), 0, 0)
@@ -207,8 +214,85 @@ class MainActivity : Activity() {
         return card
     }
 
+    private fun pairedCard(): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(COLOR_CARD, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        pairedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(pairedList)
+        card.addView(actionButton("Pair with code", COLOR_BUTTON, COLOR_TEXT) {
+            startActivity(Intent(this, PairActivity::class.java)
+                .putExtra(PairActivity.EXTRA_MODE, PairActivity.MODE_CODE))
+        }, params(top = 10))
+        card.addView(TextView(this).apply {
+            text = "Or scan the QR code in Pair a phone on your Mac with the camera app."
+            setTextColor(COLOR_MUTED)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(0, dp(8), 0, 0)
+        })
+        return card
+    }
+
+    private fun refreshPaired() {
+        val store = prefs.pairedMacs()
+        val json = store.toJson()
+        if (json == shownPaired) return
+        shownPaired = json
+        pairedList.removeAllViews()
+        val macs = store.all().sortedByDescending { it.lastUsed }
+        if (macs.isEmpty()) {
+            pairedList.addView(TextView(this).apply {
+                text = "Not paired yet. Bounce only connects to Macs you pair with."
+                setTextColor(COLOR_WARN)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            })
+            return
+        }
+        macs.forEachIndexed { index, mac ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            text.addView(TextView(this).apply {
+                this.text = mac.name.ifBlank { "Mac" }
+                setTextColor(COLOR_TEXT)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            })
+            text.addView(TextView(this).apply {
+                this.text = (listOf(mac.fingerprint.take(16)) + mac.lastHosts.take(1)).joinToString(" · ")
+                setTextColor(COLOR_MUTED)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = Typeface.MONOSPACE
+                setPadding(0, dp(2), 0, 0)
+            })
+            row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(actionButton("Forget", COLOR_BUTTON, COLOR_WARN) { confirmForget(mac) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            pairedList.addView(row, params(top = if (index == 0) 0 else 10))
+        }
+    }
+
+    private fun confirmForget(mac: PairedMac) {
+        val name = mac.name.ifBlank { "this Mac" }
+        AlertDialog.Builder(this)
+            .setTitle("Forget $name?")
+            .setMessage("Bounce stops connecting to this Mac until you pair with it again.")
+            .setPositiveButton("Forget") { _, _ ->
+                prefs.pairedMacs().remove(mac.fingerprint)
+                if (prefs.usbFingerprint == mac.fingerprint) prefs.usbFingerprint = ""
+                BounceService.reconnect()
+                refresh()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun hostField(): EditText = EditText(this).apply {
-        hint = "Mac IP — leave blank for auto-discovery"
+        hint = "Mac IP (optional) — fallback if a paired Mac isn't found"
         setText(prefs.host)
         setTextColor(COLOR_TEXT)
         setHintTextColor(COLOR_MUTED)
@@ -371,6 +455,7 @@ class MainActivity : Activity() {
         startButton.isEnabled = !BounceState.running
         stopButton.isEnabled = BounceState.running
         logView.text = BounceState.tail(12)
+        refreshPaired()
         permissionCard.visibility =
             if (missingPermissions().isEmpty()) View.GONE else View.VISIBLE
 

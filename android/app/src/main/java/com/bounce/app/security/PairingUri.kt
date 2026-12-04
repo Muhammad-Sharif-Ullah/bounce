@@ -39,7 +39,9 @@ data class PairingUri(
                 URLDecoder.decode((q["n"] ?: "").replace("+", "%2B"), "UTF-8")
             } catch (e: Exception) { return null }
             val hosts = (q["h"] ?: "").split(",").filter { it.isNotEmpty() }
+            if (hosts.isEmpty()) return null
             val port = q["p"]?.toIntOrNull() ?: return null
+            if (port !in 1..65535) return null
             val fp = Pairing.fromBase64url(q["fp"] ?: return null) ?: return null
             if (fp.size != 32) return null
             val s = Pairing.fromBase64url(q["s"] ?: return null) ?: return null
