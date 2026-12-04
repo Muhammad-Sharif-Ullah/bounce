@@ -69,8 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = statusItem.button else { return }
-        button.image = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: "Bounce")
-        button.image?.isTemplate = true
+        button.image = BrandIcon.menuBarImage(connected: false)
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(togglePopover)
@@ -127,9 +126,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stopRinging()
         }
         let ringing = model.activeCall?.state == .ringing
-        let symbol = ringing ? "phone.arrow.down.left" : (model.isConnected ? "phone.fill" : "phone")
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Bounce")
-        button.image?.isTemplate = true
+        if ringing {
+            button.image = NSImage(systemSymbolName: "phone.arrow.down.left", accessibilityDescription: "Bounce")
+            button.image?.isTemplate = true
+        } else {
+            button.image = BrandIcon.menuBarImage(connected: model.isConnected)
+        }
         if let device = model.device {
             button.toolTip = ringing
                 ? "Incoming call from \(model.activeCall?.displayNumber ?? "unknown")"

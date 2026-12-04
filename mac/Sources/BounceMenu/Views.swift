@@ -62,14 +62,11 @@ struct PopoverView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Theme.green.opacity(0.16))
-                Image(systemName: "iphone.gen3")
-                    .font(.system(size: 20, weight: .medium))
-                    .foregroundStyle(Theme.green)
-            }
-            .frame(width: 40, height: 40)
+            Image(nsImage: NSApp.applicationIconImage)
+                .resizable()
+                .frame(width: 48, height: 48)
+                .padding(-4)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("Bounce")
