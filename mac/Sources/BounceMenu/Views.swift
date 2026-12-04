@@ -95,6 +95,7 @@ struct PopoverView: View {
     @State private var replyDrafts: [UUID: String] = [:]
     /// nil = all phones.
     @State private var phoneFilter: String?
+    @State private var hoveredNotification: UUID?
 
     private enum Tab: Hashable {
         case calls
@@ -634,6 +635,7 @@ private struct CallRow: View {
     /// nil = the phone the call came in on.
     var onCallBack: (String?) -> Void
     var onDelete: () -> Void
+    @State private var hovered = false
 
     private var tint: Color {
         switch record.state {
@@ -704,16 +706,23 @@ private struct CallRow: View {
                         .background(Theme.amber.opacity(0.13), in: Capsule())
                 }
                 .buttonStyle(.plain)
-            } else if let duration = record.duration, duration > 0 {
+            } else if let duration = record.duration, duration > 0, !hovered {
                 Text(PhoneNumber.durationText(duration))
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)
+            }
+            if hovered, record.state != .ringing {
+                RemoveButton(help: "Remove from history", action: onDelete)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
-        .background(Color.secondary.opacity(0.001))
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.secondary.opacity(hovered ? 0.08 : 0.001))
+        )
+        .onHover { hovered = $0 }
         .contextMenu {
             if phones.count > 1 {
                 Menu("Call back from") {
@@ -760,9 +769,18 @@ extension PopoverView {
                         Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.tertiary)
+                        if hoveredNotification == item.id {
+                            RemoveButton(help: "Remove notification") {
+                                withAnimation(.easeOut(duration: 0.15)) {
+                                    model.removeNotification(item.id)
+                                }
+                            }
+                        } else {
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 18, height: 18)
+                        }
                     }
                     if !item.title.isEmpty {
                         Text(item.title)
@@ -811,6 +829,14 @@ extension PopoverView {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.secondary.opacity(hoveredNotification == item.id ? 0.08 : 0))
+        )
+        .onHover { inside in
+            if inside { hoveredNotification = item.id }
+            else if hoveredNotification == item.id { hoveredNotification = nil }
+        }
         .contextMenu {
             Button("Copy") {
                 let pasteboard = NSPasteboard.general
@@ -1171,6 +1197,31 @@ struct NotificationView: View {
     }
 }
 
+
+// MARK: - Remove button
+
+/// Small round ✕ shown on hover to remove one row.
+struct RemoveButton: View {
+    let help: String
+    let action: () -> Void
+    @State private var pressedHover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(pressedHover ? Color.white : Color.secondary)
+                .frame(width: 18, height: 18)
+                .background(
+                    Circle().fill(pressedHover ? Color(red: 0.94, green: 0.27, blue: 0.33) : Color.secondary.opacity(0.16))
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { pressedHover = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
 
 // MARK: - Avatars
 
