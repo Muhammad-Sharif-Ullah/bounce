@@ -6,7 +6,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** How one file transfer ended, as the phone sees it. */
 sealed class Outcome {
@@ -21,35 +23,65 @@ sealed class Outcome {
 }
 
 /**
- * Cancels one transfer from any thread. [onCancel] registers the action that unblocks the
- * transfer's I/O (closing its socket); it runs at once if cancel already happened.
+ * Cancels one transfer from any thread, in two steps:
+ * - [mark]: the transfer's loops stop at their next check; its socket stays open.
+ * - [cancel]: marks too, and runs the [onCancel] action (closing the socket) once.
+ * A user cancel marks first and closes only once `file_cancel` reached the Mac (see
+ * [CancelSequencer]); the Mac's own cancel closes at once.
  */
 class Cancellation {
     @Volatile var isCancelled = false
         private set
-    private val latch = CountDownLatch(1)
+    private val marked = CountDownLatch(1)
+    private val fired = CountDownLatch(1)
     private var action: (() -> Unit)? = null
+    private var ran = false
 
+    /** Registers the close action; it runs at once if [cancel] already happened (not on [mark]). */
     fun onCancel(block: () -> Unit) {
         val runNow = synchronized(this) {
             action = block
-            isCancelled
+            if (fired.count == 0L && !ran) { ran = true; true } else false
         }
         if (runNow) runCatching(block)
     }
 
+    fun mark() {
+        isCancelled = true
+        marked.countDown()
+    }
+
     fun cancel() {
+        mark()
         val block = synchronized(this) {
-            if (isCancelled) return
-            isCancelled = true
-            action
+            fired.countDown()
+            if (ran) null else action?.also { ran = true }
         }
-        latch.countDown()
         block?.let { runCatching(it) }
     }
 
-    /** Waits up to [ms] for [cancel]; true if it happened. */
-    fun await(ms: Long): Boolean = latch.await(ms, TimeUnit.MILLISECONDS)
+    /** Waits up to [ms] for [mark] or [cancel]; true if it happened. */
+    fun await(ms: Long): Boolean = marked.await(ms, TimeUnit.MILLISECONDS)
+
+    /** Waits up to [ms] for [cancel] (the close step); true if it happened. */
+    fun awaitFired(ms: Long): Boolean = fired.await(ms, TimeUnit.MILLISECONDS)
+}
+
+/**
+ * A user cancel must reach the Mac before the file sockets close: otherwise the Mac sees the
+ * close first and marks the file failed, then ignores the `file_cancel`. [run] queues the line
+ * via [send], and calls [close] once its write completes or after [fallbackMs], whichever is first.
+ */
+class CancelSequencer(private val scheduler: ScheduledExecutorService, private val fallbackMs: Long = 2_000) {
+    fun run(send: (onWritten: () -> Unit) -> Unit, close: () -> Unit) {
+        val once = AtomicBoolean(false)
+        val fire = { if (once.compareAndSet(false, true)) runCatching(close) }
+        val timer = scheduler.schedule({ fire() }, fallbackMs, TimeUnit.MILLISECONDS)
+        send {
+            timer.cancel(false)
+            fire()
+        }
+    }
 }
 
 /** Thrown by a [FetchSink] that will not take the file; [message] goes to the Mac in `file_done`. */
@@ -95,6 +127,19 @@ object Wire {
         output.write((line + "\n").toByteArray(Charsets.UTF_8))
         output.flush()
     }
+
+    /** User-facing text for an exception: never the raw message (paths, uids, errno). */
+    fun userMessage(e: Throwable): String = when (e) {
+        is java.net.SocketTimeoutException -> "Timed out"
+        is java.io.FileNotFoundException, is SecurityException -> "Cannot read file"
+        is IOException -> "Connection lost"
+        else -> "Transfer failed"
+    }
+
+    /** A Mac-supplied free-text message, capped for display. */
+    fun macText(message: String): String = message.take(MAX_MAC_TEXT)
+
+    private const val MAX_MAC_TEXT = 200
 
     /** A malformed or oversized line from the Mac. */
     class BadLine(message: String) : IOException(message)

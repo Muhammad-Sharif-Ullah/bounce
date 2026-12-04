@@ -66,8 +66,8 @@ class PushProtocol(
                 } catch (_: IOException) {
                     return Outcome.Failed("Cannot read file")
                 }
-                if (n < 0) return Outcome.Failed("File changed while sending")
-                if (n == 0) continue
+                // 0 breaks the InputStream contract for len > 0: treat it as the end, never spin.
+                if (n <= 0) return Outcome.Failed("File changed while sending")
                 output.write(buf, 0, n)
                 sent += n
                 progress(sent)

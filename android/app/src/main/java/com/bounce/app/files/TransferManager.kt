@@ -41,15 +41,28 @@ import javax.net.ssl.SSLSocket
 class TransferManager(
     context: Context,
     private val connect: () -> SSLSocket?,
-    /** Sends a line on the control connection (for `file_cancel`). */
-    private val sendControl: (String) -> Unit = {},
+    /**
+     * Sends a line on the control connection (for `file_cancel`); the callback, if given, runs
+     * once the line was written (maybe never: there is a fallback).
+     */
+    private val sendControl: (String, (() -> Unit)?) -> Unit = { _, _ -> },
     /** The connected Mac's name, for notifications. */
     private val macName: () -> String? = { null },
+    /** The connected Mac's fingerprint (lowercase hex); a batch stays bound to the one it started with. */
+    private val macFingerprint: () -> String? = { null },
 ) {
     private val context = context.applicationContext
     private val pool: ExecutorService = Executors.newFixedThreadPool(PARALLEL) { r ->
         Thread(r, "bounce-file").apply { isDaemon = true }
     }
+    /** Socket closes never run on main or the client's reader thread (TLS close writes). */
+    private val closer: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "bounce-file-closer").apply { isDaemon = true }
+    }
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "bounce-file-timer").apply { isDaemon = true }
+    }
+    private val sequencer = CancelSequencer(scheduler, CANCEL_FALLBACK_MS)
     private val main = Handler(Looper.getMainLooper())
     private val notifier = Notifier(this.context)
     private val batches = ConcurrentHashMap<String, Batch>()
@@ -65,7 +78,11 @@ class TransferManager(
         @Volatile var connected = false
     }
 
-    private class Batch(val id: String, val push: Boolean, val mac: String, val notificationId: Int) {
+    private class Batch(val id: String, val push: Boolean, val mac: String, val notificationId: Int,
+                        val fingerprint: String?) {
+        /** Serialises this batch's notifications; [closed] once the result is posted. */
+        val notifyLock = Any()
+        var closed = false
         val items = ArrayList<Item>()
         @Volatile var lastNotified = 0L
         @Volatile var cancelSent = false
@@ -75,7 +92,10 @@ class TransferManager(
 
     init {
         val started = System.currentTimeMillis()
-        pool.execute { runCatching { MediaStoreSink.sweepStaleParts(this.context, started) } }
+        pool.execute {
+            runCatching { MediaStoreSink.sweepStaleParts(this.context, started) }
+            runCatching { MediaStoreSink.sweepPending(this.context, started) }
+        }
     }
 
     // MARK: - Phone → Mac
@@ -84,7 +104,8 @@ class TransferManager(
     fun push(uris: List<Uri>) {
         val files = uris.filter { it.scheme == "content" }
         if (files.isEmpty()) return
-        val batch = Batch(UUID.randomUUID().toString(), push = true, mac = macLabel(), notificationId = nextId())
+        val batch = Batch(UUID.randomUUID().toString(), push = true, mac = macLabel(), notificationId = nextId(),
+            fingerprint = macFingerprint())
         files.forEachIndexed { i, uri ->
             batch.items += Item(batch, i, "file", -1, "application/octet-stream", uri)
         }
@@ -145,7 +166,8 @@ class TransferManager(
     fun onOffer(json: JSONObject) {
         val offer = FetchProtocol.parseOffer(json) ?: return
         if (offer.files.isEmpty() || batches.containsKey(offer.id)) return
-        val batch = Batch(offer.id, push = false, mac = macLabel(), notificationId = nextId())
+        val batch = Batch(offer.id, push = false, mac = macLabel(), notificationId = nextId(),
+            fingerprint = macFingerprint())
         for (f in offer.files) batch.items += Item(batch, f.index, f.name, f.size, f.mime, null)
         batches[batch.id] = batch
         notifier.progress(batch)
@@ -190,23 +212,36 @@ class TransferManager(
         item.cancel.cancel()
     }
 
-    /** The user's Cancel on a batch: tells the Mac (`file_cancel{id}`) and stops every file. */
+    /**
+     * The user's Cancel on a batch: every file stops at its next check at once, but the file
+     * sockets close only after `file_cancel{id}` was written to the Mac (or after a fallback),
+     * so the Mac records the files as cancelled rather than failed.
+     */
     fun cancelBatch(id: String) {
         val batch = batches[id] ?: return
-        if (!batch.cancelSent) {
+        synchronized(batch) {
+            if (batch.cancelSent) return
             batch.cancelSent = true
-            sendControl(Wire.cancelLine(id, null))
         }
-        for (item in batch.items) item.cancel.cancel()
+        for (item in batch.items) item.cancel.mark()
+        sequencer.run(
+            send = { onWritten -> sendControl(Wire.cancelLine(id, null), onWritten) },
+            close = { for (item in batch.items) item.cancel.cancel() },
+        )
     }
 
     /**
-     * Stops everything (bridge stopped). Queued files still run, see they are cancelled and
-     * finish their notifications; running ones are unblocked by their sockets closing.
+     * Stops everything (bridge stopped): no point waiting for the control link, which is going
+     * down too. Queued files still run, see they are cancelled and finish their notifications.
      */
     fun shutdown() {
-        for (batch in batches.values) cancelBatch(batch.id)
+        for (batch in batches.values) {
+            batch.cancelSent = true
+            for (item in batch.items) item.cancel.cancel()
+        }
         pool.shutdown()
+        closer.shutdown()
+        scheduler.shutdown()
     }
 
     // MARK: - Running one file
@@ -214,18 +249,24 @@ class TransferManager(
     /** Opens a pinned socket to the connected Mac, runs [body], always closes the socket. */
     private fun withSocket(item: Item, body: (SSLSocket) -> Outcome): Outcome {
         if (item.cancel.isCancelled) return Outcome.Cancelled
+        val expected = item.batch.fingerprint ?: return Outcome.Failed(NOT_CONNECTED)
+        if (macFingerprint() != expected) return Outcome.Failed(MAC_CHANGED)
         val socket = try {
             connect()
         } catch (e: Exception) {
-            Log.w(TAG, "File connection failed: ${e.message}")
+            Log.w(TAG, "File connection failed: ${e.javaClass.simpleName}")
             return Outcome.Failed("Couldn't reach your Mac")
         } ?: return Outcome.Failed(NOT_CONNECTED)
-        item.connected = true
-        item.cancel.onCancel { closeQuietly(socket) }
-        return try {
+        try {
+            // Pinning already matched the link's Mac; this catches a link that moved meanwhile.
+            if (peerFingerprint(socket) != expected) return Outcome.Failed(MAC_CHANGED)
+            item.connected = true
+            item.cancel.onCancel { closer.execute { closeQuietly(socket) } }
             socket.soTimeout = PushProtocol.IDLE_TIMEOUT_MS
-            body(socket)
+            return body(socket)
         } finally {
+            // A user cancel closes only after file_cancel reached the Mac (see cancelBatch).
+            if (item.cancel.isCancelled) item.cancel.awaitFired(CANCEL_FALLBACK_MS + 1_000)
             closeQuietly(socket)
         }
     }
@@ -234,15 +275,15 @@ class TransferManager(
         var outcome = try {
             if (item.cancel.isCancelled) Outcome.Cancelled else work()
         } catch (e: Exception) {
-            Log.w(TAG, "Transfer failed", e)
-            if (item.cancel.isCancelled) Outcome.Cancelled else Outcome.Failed(e.message ?: "Transfer failed")
+            Log.w(TAG, "Transfer failed: ${e.javaClass.simpleName}")
+            if (item.cancel.isCancelled) Outcome.Cancelled else Outcome.Failed(Wire.userMessage(e))
         }
         // The Mac cancels by closing first and sending file_cancel after: give it a moment.
         if (outcome is Outcome.Failed && outcome.lost && item.cancel.await(LATE_CANCEL_MS)) outcome = Outcome.Cancelled
         if (outcome is Outcome.Failed && item.cancel.isCancelled) outcome = Outcome.Cancelled
         // An offered file we never reached would stay queued on the Mac until it expires.
         if (!item.batch.push && !item.connected && outcome !is Outcome.Done && !item.byMac && !item.batch.cancelSent) {
-            sendControl(Wire.cancelLine(item.batch.id, item.index))
+            sendControl(Wire.cancelLine(item.batch.id, item.index), null)
         }
         finish(item, outcome)
     }
@@ -281,6 +322,12 @@ class TransferManager(
 
     private fun toast(text: String) = main.post { Toast.makeText(context, text, Toast.LENGTH_SHORT).show() }
 
+    private fun peerFingerprint(socket: SSLSocket): String? = runCatching {
+        val leaf = socket.session.peerCertificates.first().encoded
+        java.security.MessageDigest.getInstance("SHA-256").digest(leaf)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }.getOrNull()
+
     private fun closeQuietly(socket: Socket) {
         try { socket.close() } catch (_: Exception) {}
     }
@@ -299,7 +346,9 @@ class TransferManager(
                 NotificationManager.IMPORTANCE_DEFAULT))
         }
 
-        fun progress(batch: Batch) {
+        fun progress(batch: Batch): Unit = synchronized(batch.notifyLock) {
+            // A late progress update must never re-post the ongoing notification after the result.
+            if (batch.closed) return
             val (total, done, count, finished) = synchronized(batch) {
                 Quad(batch.items.sumOf { maxOf(it.size, 0) }, batch.items.sumOf { it.bytes },
                     batch.items.size, batch.items.count { it.outcome != null })
@@ -321,12 +370,14 @@ class TransferManager(
             notify(batch.notificationId, n)
         }
 
-        fun finished(batch: Batch) {
+        fun finished(batch: Batch): Unit = synchronized(batch.notifyLock) {
+            if (batch.closed) return
+            batch.closed = true
             val items = synchronized(batch) { batch.items.toList() }
             val ok = items.count { it.outcome is Outcome.Done }
             val cancelled = items.count { it.outcome == Outcome.Cancelled }
             val byMac = items.any { it.outcome == Outcome.Cancelled && it.byMac }
-            val failure = items.firstNotNullOfOrNull { (it.outcome as? Outcome.Failed)?.message }
+            val failure = items.firstNotNullOfOrNull { (it.outcome as? Outcome.Failed)?.message }?.let(Wire::macText)
             if (!batch.push && ok == items.size) {
                 // Each received file already has its own notification.
                 manager.cancel(batch.notificationId)
@@ -442,6 +493,8 @@ class TransferManager(
 
     companion object {
         const val NOT_CONNECTED = "Not connected to your Mac"
+        const val MAC_CHANGED = "Mac changed"
+        private const val CANCEL_FALLBACK_MS = 2_000L
         private const val TAG = "TransferManager"
         private const val PARALLEL = 3
         private const val NOTIFY_INTERVAL_MS = 500L

@@ -184,8 +184,9 @@ class BounceService : Service() {
         transfers = TransferManager(
             this,
             connect = { bridge.openFileSocket() },
-            sendControl = { bridge.send(it) },
+            sendControl = { line, onWritten -> bridge.send(line, onWritten) },
             macName = { bridge.connectedMacName() },
+            macFingerprint = { bridge.connectedFingerprint() },
         )
         client = bridge
         bridge.start()

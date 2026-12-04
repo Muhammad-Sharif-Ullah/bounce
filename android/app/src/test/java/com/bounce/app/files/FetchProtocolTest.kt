@@ -105,6 +105,19 @@ class FetchProtocolTest {
         assertFalse(sink.committed)
     }
 
+    @Test fun firstLineFileDoneOkTrueIsABadReply() {
+        val sink = Sink()
+        FakeMac { s ->
+            FakeMac.readLine(s.getInputStream())
+            FakeMac.send(s, """{"ok":true,"type":"file_done","v":2,"message":"weird"}""")
+        }.use { mac ->
+            val outcome = mac.connect().use { FetchProtocol("o", 0).run(it.getInputStream(), it.getOutputStream(), sink) }
+            mac.join()
+            assertEquals(Outcome.Failed("Bad reply from Mac"), outcome)
+        }
+        assertNull(sink.openedSize)
+    }
+
     @Test fun firstLineFileDoneWithoutMessage() {
         FakeMac { s ->
             FakeMac.readLine(s.getInputStream())

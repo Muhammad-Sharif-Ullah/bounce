@@ -49,6 +49,8 @@ class BounceClient(
     @Volatile private var disconnected = true
     /** The Mac of the current established link; file connections go to the same host and pin. */
     @Volatile private var linked: Target? = null
+    /** Write callbacks by line identity (the queue holds the same String instances). */
+    private val written = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<String, () -> Unit>())
     /** Set by [pump] once the current link proved itself; read by [loop] however pump ended. */
     @Volatile private var linkEstablished = false
     private var thread: Thread? = null
@@ -71,6 +73,7 @@ class BounceClient(
         try { connecting?.close() } catch (_: Exception) {}
         closeQuietly()
         queue.clear()
+        written.clear()
         thread?.interrupt()
         thread = null
     }
@@ -87,9 +90,15 @@ class BounceClient(
         synchronized(wake) { wake.notifyAll() }
     }
 
-    fun send(line: String) {
+    /**
+     * Queues [line]. [onWritten] runs on the client thread once the line was written to an
+     * established link; never if it is dropped or the client stops (callers need a fallback).
+     */
+    fun send(line: String, onWritten: (() -> Unit)? = null) {
         if (!running) return
+        if (onWritten != null) written[line] = onWritten
         if (!queue.offer(line)) {
+            written.remove(line)
             // The Mac drops any connection that sends a line over 256 KiB.
             Log.w(TAG, "Dropped outbound line of ${line.toByteArray(Charsets.UTF_8).size} bytes " +
                 "(limit ${OutboundQueue.MAX_LINE_BYTES})")
@@ -108,6 +117,9 @@ class BounceClient(
         val pin = fromHex(target.mac.fingerprint) ?: return null
         return Tls.socket(target.host, target.port, pinned = pin, timeoutMs = FILE_CONNECT_TIMEOUT_MS)
     }
+
+    /** The connected Mac's certificate fingerprint (lowercase hex), null when not connected. */
+    fun connectedFingerprint(): String? = linked?.mac?.fingerprint?.lowercase()
 
     /** The connected Mac's name (or host), null when not connected. */
     fun connectedMacName(): String? = linked?.let { t -> t.mac.name.ifBlank { t.host } }
@@ -251,8 +263,10 @@ class BounceClient(
                 if (outbound != null) {
                     if (OutboundQueue.isStale(outbound, System.currentTimeMillis())) {
                         listener.onLog("Dropped a stale ringing event")
+                        written.remove(outbound)
                     } else {
                         writeLine(writer, outbound)
+                        written.remove(outbound)?.let { runCatching(it) }
                     }
                     queue.remove(outbound)
                 }

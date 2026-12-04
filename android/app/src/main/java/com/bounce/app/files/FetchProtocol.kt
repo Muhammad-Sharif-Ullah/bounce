@@ -66,7 +66,9 @@ class FetchProtocol(val id: String, val index: Int) {
             when (header.optString("type")) {
                 "file_done" -> {
                     val done = Wire.parseDone(line)
-                    return Outcome.Failed(done?.message ?: if (done?.ok == true) BAD_HEADER else "Mac refused the file")
+                    // ok:true before any data makes no sense: a bad reply, whatever its text.
+                    if (done == null || done.ok) return Outcome.Failed(BAD_HEADER)
+                    return Outcome.Failed(done.message ?: "Mac refused the file")
                 }
                 "file_data" -> Unit
                 else -> return refuse(BAD_HEADER)

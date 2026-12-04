@@ -181,6 +181,23 @@ class PushProtocolTest {
         }
     }
 
+    @Test fun sourceReturningZeroForeverIsTreatedAsEnd() {
+        FakeMac { s ->
+            FakeMac.readLine(s.getInputStream())
+            FakeMac.drain(s)
+        }.use { mac ->
+            val stuck = object : InputStream() {
+                override fun read() = 0
+                override fun read(b: ByteArray, off: Int, len: Int) = 0
+            }
+            val outcome = mac.connect().use {
+                PushProtocol("b", 0, "x", 10, "text/plain").run(it.getInputStream(), it.getOutputStream(), stuck)
+            }
+            mac.join()
+            assertEquals(Outcome.Failed("File changed while sending"), outcome)
+        }
+    }
+
     @Test fun cancelMidStream() {
         val count = AtomicReference<Long>()
         val cancel = Cancellation()

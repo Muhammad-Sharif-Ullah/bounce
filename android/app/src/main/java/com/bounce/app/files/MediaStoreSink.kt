@@ -2,12 +2,15 @@ package com.bounce.app.files
 
 import android.Manifest
 import android.annotation.TargetApi
+import android.content.ContentResolver
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
@@ -135,6 +138,44 @@ object MediaStoreSink {
             val path = f.toPath()
             if (!Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
             if (f.lastModified() < createdBefore) runCatching { Files.delete(path) }
+        }
+    }
+
+    /**
+     * API 29+: deletes our own `IS_PENDING=1` rows in Download/Bounce/ left by a crash, added
+     * before [createdBefore] (so a fetch started since is never touched). MediaStore only shows
+     * an app its own pending rows; the owner check is belt and braces.
+     */
+    fun sweepPending(context: Context, createdBefore: Long) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        sweepPendingQ(context, createdBefore)
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private fun sweepPendingQ(context: Context, createdBefore: Long) {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.OWNER_PACKAGE_NAME)
+        val selection = "${MediaStore.MediaColumns.IS_PENDING}=1 AND " +
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DATE_ADDED}<?"
+        val args = arrayOf("${Environment.DIRECTORY_DOWNLOADS}/$FOLDER/", (createdBefore / 1000).toString())
+        val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val query = Bundle().apply {
+                putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
+                putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, args)
+                putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_ONLY)
+            }
+            resolver.query(collection, projection, query, null)
+        } else {
+            @Suppress("DEPRECATION")
+            resolver.query(MediaStore.setIncludePending(collection), projection, selection, args, null)
+        } ?: return
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                val owner = if (c.isNull(1)) null else c.getString(1)
+                if (owner != null && owner != context.packageName) continue
+                runCatching { resolver.delete(ContentUris.withAppendedId(collection, c.getLong(0)), null, null) }
+            }
         }
     }
 
