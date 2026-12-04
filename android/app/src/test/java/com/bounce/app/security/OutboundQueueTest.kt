@@ -53,6 +53,19 @@ class OutboundQueueTest {
         assertEquals(listOf(event(2), event(3)), q.snapshot())
     }
 
+    @Test fun staleRingingIsDroppedOnDrain() {
+        val now = 1_000_000L // ms
+        fun call(state: String, ageSec: Int) = """{"v":2,"type":"call","state":"$state","number":"1","ts":${(now / 1000.0) - ageSec}}"""
+        assertTrue(OutboundQueue.isStale(call("ringing", 31), now))
+        assertFalse(OutboundQueue.isStale(call("ringing", 29), now))
+        assertFalse(OutboundQueue.isStale(call("missed", 3600), now))
+        assertFalse(OutboundQueue.isStale(call("ended", 3600), now))
+        assertFalse(OutboundQueue.isStale(call("answered", 3600), now))
+        assertFalse(OutboundQueue.isStale("""{"v":2,"type":"notification","title":"ringing","ts":1}""", now))
+        assertFalse(OutboundQueue.isStale("""{"v":2,"type":"call","state":"ringing"}""", now)) // no ts: keep
+        assertFalse(OutboundQueue.isStale("not json ringing", now))
+    }
+
     @Test fun notificationTextIsCapped() {
         val long = "a".repeat(10_000)
         val json = JSONObject(NotificationEvent(long, "pkg", long, long, "k", 0).json())

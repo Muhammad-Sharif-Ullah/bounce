@@ -13,6 +13,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLSocket
 
 /**
  * Keeps a mutual-TLS, newline-delimited JSON (protocol v2) connection to a paired Mac alive.
@@ -42,6 +43,8 @@ class BounceClient(
     /** The raw socket of an attempt still connecting or handshaking, so [stop] can abort it. */
     @Volatile private var connecting: Socket? = null
     @Volatile private var disconnected = true
+    /** Set by [pump] once the current link proved itself; read by [loop] however pump ended. */
+    @Volatile private var linkEstablished = false
     private var thread: Thread? = null
 
     fun start() {
@@ -96,12 +99,10 @@ class BounceClient(
             for (target in candidates(macs)) {
                 if (!running) break
                 if (target.host in unreachable) continue
+                linkEstablished = false
                 try {
                     listener.onStatus("Connecting to ${target.host}:${target.port}…", false, target.host, target.transport)
-                    // A handshake alone is not success: with TLS 1.3 the Mac can still reject
-                    // this phone right after it, so only a link that proved itself counts.
-                    reached = pump(target)
-                    if (reached) break
+                    pump(target)
                 } catch (error: Exception) {
                     if (error is Tls.ConnectFailure) unreachable += target.host
                     if (running) {
@@ -110,6 +111,12 @@ class BounceClient(
                     }
                 } finally {
                     closeQuietly()
+                }
+                // A handshake alone is not success: with TLS 1.3 the Mac can still reject this
+                // phone right after it. Only a link that proved itself counts, however it ended.
+                if (linkEstablished) {
+                    reached = true
+                    break
                 }
             }
             if (reached) {
@@ -124,11 +131,12 @@ class BounceClient(
     }
 
     /**
-     * Runs one link until it drops. Returns true if it was established: the Mac sent a line
-     * (it answers the ping sent right after hello) or the link stayed up [ESTABLISHED_MS].
-     * Queued events are held until then, so a link the Mac rejects right away loses none.
+     * Runs one link until it drops (returning or throwing). Sets [linkEstablished] once the Mac
+     * sent a line (it answers the ping sent right after hello) or the link stayed up
+     * [ESTABLISHED_MS]. Queued events are held until then, so a link the Mac rejects right
+     * away loses none.
      */
-    private fun pump(target: Target): Boolean {
+    private fun pump(target: Target) {
         val pin = fromHex(target.mac.fingerprint) ?: throw IllegalStateException("Bad stored fingerprint")
         val connection = try {
             Tls.socket(target.host, target.port, pinned = pin, onConnecting = {
@@ -163,6 +171,20 @@ class BounceClient(
         readerThread.isDaemon = true
         readerThread.start()
 
+        try {
+            exchange(target, connection, writer, heard)
+        } finally {
+            // Unblock the reader at once if the exchange ended by an exception.
+            try { connection.close() } catch (_: Exception) {}
+            readerThread.join(500)
+            if (running) {
+                listener.onLog(if (linkEstablished) "Link to ${target.host} closed"
+                    else "${target.host} closed the link before it was established")
+            }
+        }
+    }
+
+    private fun exchange(target: Target, connection: SSLSocket, writer: BufferedWriter, heard: AtomicBoolean) {
         writeLine(writer, hello(target))
         writeLine(writer, ping())
         val opened = System.currentTimeMillis()
@@ -172,6 +194,7 @@ class BounceClient(
             val now = System.currentTimeMillis()
             if (!established && (heard.get() || now - opened >= ESTABLISHED_MS)) {
                 established = true
+                linkEstablished = true
                 prefs.pairedMacs().touch(target.mac.fingerprint, target.host)
                 if (target.transport == "usb") prefs.usbFingerprint = target.mac.fingerprint
                 val label = target.mac.name.ifBlank { target.host }
@@ -183,7 +206,11 @@ class BounceClient(
                 // Peek, write, then remove: a write that fails leaves the line queued.
                 val outbound = queue.peek(250)
                 if (outbound != null) {
-                    writeLine(writer, outbound)
+                    if (OutboundQueue.isStale(outbound, System.currentTimeMillis())) {
+                        listener.onLog("Dropped a stale ringing event")
+                    } else {
+                        writeLine(writer, outbound)
+                    }
                     queue.remove(outbound)
                 }
             } else {
@@ -194,12 +221,6 @@ class BounceClient(
                 lastPing = now
             }
         }
-        readerThread.join(500)
-        if (running) {
-            listener.onLog(if (established) "Link to ${target.host} closed"
-                else "${target.host} closed the link before it was established")
-        }
-        return established
     }
 
     private fun ping() = """{"v":2,"type":"ping","ts":${System.currentTimeMillis() / 1000.0}}"""

@@ -62,5 +62,20 @@ class OutboundQueue(
         const val MAX_LINE_BYTES = 200 * 1024
         /** Cap for free-text fields (titles, bodies, names) at the source. */
         const val MAX_TEXT = 4000
+        /** A queued `ringing` older than this is dropped at drain time: the call is long over. */
+        const val RINGING_MAX_AGE_MS = 30_000L
+
+        /**
+         * True for a `call` / `ringing` line whose `ts` is more than [RINGING_MAX_AGE_MS] before
+         * [nowMs]. Everything else (missed, ended, answered, notifications) is never stale.
+         */
+        fun isStale(line: String, nowMs: Long): Boolean {
+            if (!line.contains("ringing")) return false
+            val o = try { org.json.JSONObject(line) } catch (_: Exception) { return false }
+            if (o.optString("type") != "call" || o.optString("state") != "ringing") return false
+            val ts = o.optDouble("ts", Double.NaN)
+            if (ts.isNaN()) return false
+            return nowMs - (ts * 1000).toLong() > RINGING_MAX_AGE_MS
+        }
     }
 }
