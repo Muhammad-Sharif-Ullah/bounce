@@ -1,9 +1,9 @@
-package com.droidbridge.app
+package com.bounce.app
 
 import android.content.Context
 
 class Prefs(context: Context) {
-    private val sp = context.applicationContext.getSharedPreferences("droidbridge", Context.MODE_PRIVATE)
+    private val sp = context.applicationContext.getSharedPreferences("bounce", Context.MODE_PRIVATE)
 
     var host: String
         get() = sp.getString("host", "") ?: ""

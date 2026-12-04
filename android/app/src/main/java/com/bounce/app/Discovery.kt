@@ -1,4 +1,4 @@
-package com.droidbridge.app
+package com.bounce.app
 
 import android.content.Context
 import android.net.wifi.WifiManager
@@ -18,7 +18,7 @@ object Discovery {
                 broadcast = true
                 soTimeout = 400
             }
-            val probe = "DROIDBRIDGE?".toByteArray()
+            val probe = "BOUNCE?".toByteArray()
             val targets = linkedSetOf(InetAddress.getByName("255.255.255.255"))
             subnetBroadcast(context)?.let { targets.add(it) }
             for (address in targets) {
@@ -35,7 +35,7 @@ object Discovery {
                     continue
                 }
                 val text = String(packet.data, 0, packet.length).trim()
-                if (text.startsWith("DROIDBRIDGE:")) {
+                if (text.startsWith("BOUNCE:")) {
                     return packet.address.hostAddress
                 }
             }

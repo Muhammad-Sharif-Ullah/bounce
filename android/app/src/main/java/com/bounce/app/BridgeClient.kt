@@ -1,4 +1,4 @@
-package com.droidbridge.app
+package com.bounce.app
 
 import android.content.Context
 import android.os.Build
@@ -43,7 +43,7 @@ class BridgeClient(
     fun start() {
         if (running) return
         running = true
-        thread = Thread({ loop() }, "droidbridge-client").apply {
+        thread = Thread({ loop() }, "bounce-client").apply {
             isDaemon = true
             start()
         }
@@ -126,7 +126,7 @@ class BridgeClient(
                 } catch (_: Exception) {
                 }
             }
-        }, "droidbridge-reader")
+        }, "bounce-reader")
         readerThread.isDaemon = true
         readerThread.start()
 

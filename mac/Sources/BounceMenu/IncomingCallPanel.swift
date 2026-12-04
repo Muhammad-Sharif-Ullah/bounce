@@ -1,25 +1,27 @@
 import AppKit
 import SwiftUI
-import DroidBridgeCore
+import BounceCore
 
-/// Floating banner for mirrored app notifications. Auto-hides.
-final class NotificationPanel {
+/// Floating, always-on-top alert that appears when the phone starts ringing.
+final class IncomingCallPanel {
     private let panel: NSPanel
-    private let hosting: NSHostingView<NotificationView>
-    private var hideTimer: Timer?
+    private let hosting: NSHostingView<IncomingCallView>
 
     init() {
-        let initial = NotificationView(
-            item: AppNotification(app: "", packageName: "", title: "", body: ""),
+        let initial = IncomingCallView(
+            call: CallRecord(number: "", state: .ringing, transport: "usb"),
+            device: nil,
             onDismiss: {},
-            onCopy: {}
+            onCopy: {},
+            onAnswer: {},
+            onDecline: {}
         )
         hosting = NSHostingView(rootView: initial)
-        hosting.frame = NSRect(x: 0, y: 0, width: 404, height: 176)
+        hosting.frame = NSRect(x: 0, y: 0, width: 404, height: 214)
         hosting.autoresizingMask = [.width, .height]
 
         panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 404, height: 176),
+            contentRect: NSRect(x: 0, y: 0, width: 404, height: 214),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -34,21 +36,27 @@ final class NotificationPanel {
         panel.contentView = hosting
     }
 
-    func show(item: AppNotification, onDismiss: @escaping () -> Void, onCopy: @escaping () -> Void) {
-        hosting.rootView = NotificationView(item: item, onDismiss: onDismiss, onCopy: onCopy)
+    func show(
+        call: CallRecord,
+        device: DeviceInfo?,
+        onDismiss: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onAnswer: @escaping () -> Void,
+        onDecline: @escaping () -> Void
+    ) {
+        hosting.rootView = IncomingCallView(
+            call: call,
+            device: device,
+            onDismiss: onDismiss,
+            onCopy: onCopy,
+            onAnswer: onAnswer,
+            onDecline: onDecline
+        )
         position()
         panel.orderFrontRegardless()
-        hideTimer?.invalidate()
-        let timer = Timer(timeInterval: 7, repeats: false) { [weak self] _ in
-            self?.hide()
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        hideTimer = timer
     }
 
     func hide() {
-        hideTimer?.invalidate()
-        hideTimer = nil
         panel.orderOut(nil)
     }
 
@@ -60,11 +68,10 @@ final class NotificationPanel {
         guard let screen else { return }
         let visible = screen.visibleFrame
         let size = panel.frame.size
-        panel.setFrameOrigin(
-            NSPoint(
-                x: visible.maxX - size.width - 24,
-                y: visible.maxY - size.height - 12
-            )
+        let origin = NSPoint(
+            x: visible.maxX - size.width - 24,
+            y: visible.maxY - size.height - 12
         )
+        panel.setFrameOrigin(origin)
     }
 }

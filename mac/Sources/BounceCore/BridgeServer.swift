@@ -9,7 +9,7 @@ public final class BridgeServer {
     public var onError: ((String) -> Void)?
 
     public let port: UInt16
-    private let queue = DispatchQueue(label: "com.droidbridge.server")
+    private let queue = DispatchQueue(label: "com.bounce.server")
     private var listener: NWListener?
     private var clients: [UUID: Client] = [:]
 
@@ -95,7 +95,7 @@ public final class BridgeServer {
         let client = Client(connection: connection, peer: peer)
         clients[client.id] = client
         notifyClients(clients.count)
-        NSLog("DroidBridge: client connected from %@ (%d total)", peer.host, clients.count)
+        NSLog("Bounce: client connected from %@ (%d total)", peer.host, clients.count)
 
         connection.stateUpdateHandler = { [weak self] state in
             switch state {
@@ -146,7 +146,7 @@ public final class BridgeServer {
     private func drop(_ client: Client) {
         guard clients.removeValue(forKey: client.id) != nil else { return }
         client.connection.cancel()
-        NSLog("DroidBridge: client disconnected (%d left)", clients.count)
+        NSLog("Bounce: client disconnected (%d left)", clients.count)
         notifyClients(clients.count)
     }
 

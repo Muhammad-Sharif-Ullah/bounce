@@ -6,11 +6,11 @@ plugins {
 }
 
 android {
-    namespace = "com.droidbridge.app"
+    namespace = "com.bounce.app"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.droidbridge.app"
+        applicationId = "com.bounce.app"
         minSdk = 26
         targetSdk = 36
         versionCode = 2

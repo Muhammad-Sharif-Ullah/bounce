@@ -1,4 +1,4 @@
-package com.droidbridge.app
+package com.bounce.app
 
 import android.Manifest
 import android.app.Activity
@@ -130,7 +130,7 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         root.addView(TextView(this).apply {
-            text = "DroidBridge"
+            text = "Bounce"
             setTextColor(COLOR_TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
@@ -314,7 +314,7 @@ class MainActivity : Activity() {
             openBatterySettings()
         }, params(top = 8))
         card.addView(TextView(this).apply {
-            text = "Keeps the Wi-Fi link alive when the screen is off. OPPO, Xiaomi and Samsung also need DroidBridge allowed in their own battery settings."
+            text = "Keeps the Wi-Fi link alive when the screen is off. OPPO, Xiaomi and Samsung also need Bounce allowed in their own battery settings."
             setTextColor(COLOR_MUTED)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             setPadding(0, dp(8), 0, 0)

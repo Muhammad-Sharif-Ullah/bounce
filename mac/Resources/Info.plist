@@ -3,13 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>DroidBridge</string>
+    <string>Bounce</string>
     <key>CFBundleIdentifier</key>
-    <string>com.droidbridge.mac</string>
+    <string>com.bounce.mac</string>
     <key>CFBundleName</key>
-    <string>DroidBridge</string>
+    <string>Bounce</string>
     <key>CFBundleDisplayName</key>
-    <string>DroidBridge</string>
+    <string>Bounce</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -23,6 +25,6 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>DroidBridge receives call alerts from your Android phone over your local network.</string>
+    <string>Bounce receives call alerts from your Android phone over your local network.</string>
 </dict>
 </plist>

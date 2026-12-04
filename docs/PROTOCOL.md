@@ -1,4 +1,4 @@
-# DroidBridge protocol
+# Bounce protocol
 
 Newline-delimited JSON over TCP, one object per line, UTF-8. Default port
 **8765**. Discovery uses UDP **8766**.
@@ -8,9 +8,9 @@ at once; the Mac keeps one history.
 
 ## Discovery (Wi-Fi)
 
-1. Phone broadcasts `DROIDBRIDGE?` to `255.255.255.255:8766` and to the subnet
+1. Phone broadcasts `BOUNCE?` to `255.255.255.255:8766` and to the subnet
    broadcast address.
-2. Mac replies `DROIDBRIDGE:8765` from its own address.
+2. Mac replies `BOUNCE:8765` from its own address.
 3. Phone connects to that address on the advertised port.
 
 USB skips discovery: `adb reverse tcp:8765 tcp:8765` makes the phone's

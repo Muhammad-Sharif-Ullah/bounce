@@ -24,7 +24,7 @@ public final class BridgeModel: ObservableObject {
     /// Fired when a new app notification arrives.
     public var onNotification: ((AppNotification) -> Void)?
 
-    private static let soundKey = "droidbridge.soundEnabled"
+    private static let soundKey = "bounce.soundEnabled"
 
     public let port: UInt16
     private let server: BridgeServer

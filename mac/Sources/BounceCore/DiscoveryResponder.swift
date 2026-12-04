@@ -6,7 +6,7 @@ import Network
 public final class DiscoveryResponder {
     public static let discoveryPort: UInt16 = 8766
     private let tcpPort: UInt16
-    private let queue = DispatchQueue(label: "com.droidbridge.discovery")
+    private let queue = DispatchQueue(label: "com.bounce.discovery")
     private var listener: NWListener?
 
     public init(tcpPort: UInt16 = 8765) {
@@ -28,7 +28,7 @@ public final class DiscoveryResponder {
                 listener.start(queue: self.queue)
             } catch {
                 // Discovery is best effort; USB and manual IP still work.
-                NSLog("DroidBridge discovery unavailable: \(error.localizedDescription)")
+                NSLog("Bounce discovery unavailable: \(error.localizedDescription)")
             }
         }
     }
@@ -47,12 +47,12 @@ public final class DiscoveryResponder {
             guard
                 let data,
                 let text = String(data: data, encoding: .utf8),
-                text.trimmingCharacters(in: .whitespacesAndNewlines) == "DROIDBRIDGE?"
+                text.trimmingCharacters(in: .whitespacesAndNewlines) == "BOUNCE?"
             else {
                 connection.cancel()
                 return
             }
-            let reply = Data("DROIDBRIDGE:\(self.tcpPort)".utf8)
+            let reply = Data("BOUNCE:\(self.tcpPort)".utf8)
             connection.send(content: reply, completion: .contentProcessed { _ in
                 connection.cancel()
             })

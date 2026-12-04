@@ -1,4 +1,4 @@
-package com.droidbridge.app
+package com.bounce.app
 
 import android.content.Context
 import android.graphics.Bitmap

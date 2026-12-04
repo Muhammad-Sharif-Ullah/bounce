@@ -5,40 +5,40 @@
       "request": "launch",
       "args": [],
       "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
-      "name": "Debug droidbridge (mac)",
-      "target": "droidbridge",
+      "name": "Debug bounce (mac)",
+      "target": "bounce",
       "configuration": "debug",
-      "preLaunchTask": "swift: Build Debug droidbridge (mac)"
+      "preLaunchTask": "swift: Build Debug bounce (mac)"
     },
     {
       "type": "swift",
       "request": "launch",
       "args": [],
       "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
-      "name": "Release droidbridge (mac)",
-      "target": "droidbridge",
+      "name": "Release bounce (mac)",
+      "target": "bounce",
       "configuration": "release",
-      "preLaunchTask": "swift: Build Release droidbridge (mac)"
+      "preLaunchTask": "swift: Build Release bounce (mac)"
     },
     {
       "type": "swift",
       "request": "launch",
       "args": [],
       "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
-      "name": "Debug DroidBridgeMenu (mac)",
-      "target": "DroidBridgeMenu",
+      "name": "Debug BounceMenu (mac)",
+      "target": "BounceMenu",
       "configuration": "debug",
-      "preLaunchTask": "swift: Build Debug DroidBridgeMenu (mac)"
+      "preLaunchTask": "swift: Build Debug BounceMenu (mac)"
     },
     {
       "type": "swift",
       "request": "launch",
       "args": [],
       "cwd": "${workspaceFolder:droidbridge-opencode}/mac",
-      "name": "Release DroidBridgeMenu (mac)",
-      "target": "DroidBridgeMenu",
+      "name": "Release BounceMenu (mac)",
+      "target": "BounceMenu",
       "configuration": "release",
-      "preLaunchTask": "swift: Build Release DroidBridgeMenu (mac)"
+      "preLaunchTask": "swift: Build Release BounceMenu (mac)"
     }
   ]
 }

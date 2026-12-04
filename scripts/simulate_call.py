@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send fake call events to DroidBridge (Mac listener) for demos and tests."""
+"""Send fake call events to Bounce (Mac listener) for demos and tests."""
 import argparse
 import json
 import socket

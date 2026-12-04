@@ -2,16 +2,16 @@
 import PackageDescription
 
 let package = Package(
-    name: "DroidBridge",
+    name: "Bounce",
     platforms: [.macOS(.v13)],
     products: [
-        .library(name: "DroidBridgeCore", targets: ["DroidBridgeCore"]),
-        .executable(name: "droidbridge", targets: ["droidbridge"]),
-        .executable(name: "DroidBridgeMenu", targets: ["DroidBridgeMenu"]),
+        .library(name: "BounceCore", targets: ["BounceCore"]),
+        .executable(name: "bounce", targets: ["bounce"]),
+        .executable(name: "BounceMenu", targets: ["BounceMenu"]),
     ],
     targets: [
-        .target(name: "DroidBridgeCore"),
-        .executableTarget(name: "droidbridge", dependencies: ["DroidBridgeCore"]),
-        .executableTarget(name: "DroidBridgeMenu", dependencies: ["DroidBridgeCore"]),
+        .target(name: "BounceCore"),
+        .executableTarget(name: "bounce", dependencies: ["BounceCore"]),
+        .executableTarget(name: "BounceMenu", dependencies: ["BounceCore"]),
     ]
 )

@@ -1,6 +1,6 @@
 import SwiftUI
 import Combine
-import DroidBridgeCore
+import BounceCore
 
 private enum Theme {
     static let green = Color(red: 0.29, green: 0.85, blue: 0.51)
@@ -72,7 +72,7 @@ struct PopoverView: View {
             .frame(width: 40, height: 40)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("DroidBridge")
+                Text("Bounce")
                     .font(.system(size: 15, weight: .semibold))
                 Text(model.connectionSummary)
                     .font(.system(size: 11))
@@ -327,7 +327,7 @@ struct PopoverView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Waiting for your phone")
                     .font(.system(size: 13, weight: .semibold))
-                Text("Start DroidBridge on Android. It reconnects automatically.")
+                Text("Start Bounce on Android. It reconnects automatically.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

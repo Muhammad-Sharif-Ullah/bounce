@@ -1,7 +1,7 @@
 import AppKit
 import Combine
 import SwiftUI
-import DroidBridgeCore
+import BounceCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let model = BridgeModel()
@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let fileManager = FileManager.default
         let directory = fileManager.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
-        let plistURL = directory.appendingPathComponent("me.sharifullah.droidbridge.plist")
+        let plistURL = directory.appendingPathComponent("me.sharifullah.bounce.plist")
 
         if let existing = NSDictionary(contentsOf: plistURL) as? [String: Any],
            let arguments = existing["ProgramArguments"] as? [String],
@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let plist: [String: Any] = [
-            "Label": "me.sharifullah.droidbridge",
+            "Label": "me.sharifullah.bounce",
             "ProgramArguments": ["/usr/bin/open", bundlePath],
             "RunAtLoad": true,
             "ProcessType": "Interactive"
@@ -58,9 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             try data.write(to: plistURL, options: .atomic)
-            NSLog("DroidBridge: launch at login installed")
+            NSLog("Bounce: launch at login installed")
         } catch {
-            NSLog("DroidBridge: launch at login failed: %@", error.localizedDescription)
+            NSLog("Bounce: launch at login failed: %@", error.localizedDescription)
         }
     }
 
@@ -69,13 +69,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = statusItem.button else { return }
-        button.image = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: "DroidBridge")
+        button.image = NSImage(systemSymbolName: "phone.fill", accessibilityDescription: "Bounce")
         button.image?.isTemplate = true
         button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(togglePopover)
         button.sendAction(on: [.leftMouseUp])
-        button.toolTip = "DroidBridge — waiting for phone"
+        button.toolTip = "Bounce — waiting for phone"
     }
 
     private func setupPopover() {
@@ -128,21 +128,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let ringing = model.activeCall?.state == .ringing
         let symbol = ringing ? "phone.arrow.down.left" : (model.isConnected ? "phone.fill" : "phone")
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DroidBridge")
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Bounce")
         button.image?.isTemplate = true
         if let device = model.device {
             button.toolTip = ringing
                 ? "Incoming call from \(model.activeCall?.displayNumber ?? "unknown")"
-                : "DroidBridge — \(device.name) via \(device.transport.uppercased())"
+                : "Bounce — \(device.name) via \(device.transport.uppercased())"
         } else {
-            button.toolTip = "DroidBridge — waiting for phone"
+            button.toolTip = "Bounce — waiting for phone"
         }
     }
 
     // MARK: - Call alerts
 
     private func handleRinging(_ call: CallRecord) {
-        NSLog("DroidBridge: ringing %@ via %@", call.number, call.transport)
+        NSLog("Bounce: ringing %@ via %@", call.number, call.transport)
         notificationPanel?.hide()
         missedPanel?.hide()
         updateStatusIcon()
@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleCallChanged(_ call: CallRecord) {
-        NSLog("DroidBridge: call %@ %@", call.state.rawValue, call.number)
+        NSLog("Bounce: call %@ %@", call.state.rawValue, call.number)
         updateStatusIcon()
         if call.state != .ringing {
             alertPanel?.hide()
@@ -199,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleNotification(_ item: AppNotification) {
-        NSLog("DroidBridge: notification %@ — %@", item.app, item.headline)
+        NSLog("Bounce: notification %@ — %@", item.app, item.headline)
         if model.activeCall?.state == .ringing { return }
         if notificationPanel == nil { notificationPanel = NotificationPanel() }
         notificationPanel?.show(

@@ -1,4 +1,4 @@
-package com.droidbridge.app
+package com.bounce.app
 
 import android.app.AlarmManager
 import android.app.Notification
@@ -16,9 +16,9 @@ import android.os.PowerManager
 
 class BridgeService : Service() {
     companion object {
-        const val ACTION_START = "com.droidbridge.app.action.START"
-        const val ACTION_STOP = "com.droidbridge.app.action.STOP"
-        private const val CHANNEL_ID = "droidbridge"
+        const val ACTION_START = "com.bounce.app.action.START"
+        const val ACTION_STOP = "com.bounce.app.action.STOP"
+        private const val CHANNEL_ID = "bounce"
         private const val NOTIFICATION_ID = 42
 
         @Volatile
@@ -187,7 +187,7 @@ class BridgeService : Service() {
         if (wakeLock == null) {
             val power = getSystemService(PowerManager::class.java)
             wakeLock = power
-                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DroidBridge:bridge")
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Bounce:bridge")
                 ?.apply {
                     setReferenceCounted(false)
                     acquire()
@@ -202,7 +202,7 @@ class BridgeService : Service() {
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
             wifiLock = wifi
-                ?.createWifiLock(mode, "DroidBridge:wifi")
+                ?.createWifiLock(mode, "Bounce:wifi")
                 ?.apply {
                     setReferenceCounted(false)
                     acquire()
@@ -247,7 +247,7 @@ class BridgeService : Service() {
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
         val channel = NotificationChannel(CHANNEL_ID, "Bridge status", NotificationManager.IMPORTANCE_LOW).apply {
-            description = "Shows whether DroidBridge is connected to your Mac"
+            description = "Shows whether Bounce is connected to your Mac"
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -262,7 +262,7 @@ class BridgeService : Service() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_phone)
-            .setContentTitle("DroidBridge")
+            .setContentTitle("Bounce")
             .setContentText(text)
             .setContentIntent(contentIntent)
             .setOngoing(true)

@@ -1,6 +1,6 @@
 import AppKit
 import SwiftUI
-import DroidBridgeCore
+import BounceCore
 
 /// Floating card shown after a call is missed, with a one-tap call back.
 final class MissedCallPanel {

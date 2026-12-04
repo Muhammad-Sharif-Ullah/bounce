@@ -1,0 +1,44 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+Bounce mirrors Android call events and app notifications to a Mac, over USB (`adb reverse`) or Wi-Fi, with no cloud. Two independent codebases share one wire protocol:
+
+- `android/` — Kotlin app, no third-party runtime deps (Gradle, JDK 17+, compileSdk 36, minSdk 26).
+- `mac/` — Swift package (macOS 13+): `BounceCore` library, `BounceMenu` menu bar app (SwiftUI + AppKit), `bounce` CLI listener.
+
+## Git rules
+
+- Never add Claude (or any AI) as a co-author in commits: no `Co-Authored-By: Claude ...` trailer, ever.
+- Never add "Generated with Claude Code" or similar attribution lines to commit messages or PR descriptions.
+
+## Commands
+
+```bash
+make app        # build mac/build/Bounce.app (mac/build-app.sh: swift build + bundle + ad-hoc codesign)
+make run        # build and open the menu bar app
+make listen     # build and run the headless CLI listener
+make apk        # cd android && ./gradlew assembleDebug
+make install    # apk + adb install -r
+make usb        # install + adb reverse tcp:8765 tcp:8765 + launch app
+make simulate   # python3 scripts/simulate_call.py → fake call to 127.0.0.1:8765
+make clean
+```
+
+- Missed-call simulation: `python3 scripts/simulate_call.py --no-answer`.
+- Emulator events: `adb emu gsm call <num>` / `adb emu gsm cancel <num>`; notifications via `adb shell "cmd notification post -t 'Alice' test 'Hello'"`.
+- Mac-only build: `swift build --package-path mac`.
+- There are no automated test suites; verify with `make simulate` against a running listener or with a real device/emulator.
+- Android SDK path: `android/local.properties` (`sdk.dir=`) or `ANDROID_HOME`.
+
+## Architecture
+
+**Protocol (`docs/PROTOCOL.md` is the source of truth).** Newline-delimited JSON over TCP port 8765; the phone is always the client, the Mac always listens (multiple phones allowed, one shared history). Every message has `v` (currently 1), `type`, optional `ts`. Types: `hello`, `call` (states `ringing`/`answered`/`ended`/`missed`, optional `name` + base64 PNG `photo`), `notification` (with app `icon`), `command` and `reply` (Mac → phone), `result` (phone → Mac), `ping`/`pong`. Any protocol change must be made on both sides — Android `CallEvent.kt`/`NotificationEvent.kt` and Mac `BridgeMessage.swift` — and in `PROTOCOL.md` (which includes an "Adding a new event" walkthrough).
+
+**Transport.** USB: `adb reverse` makes the phone's `127.0.0.1:8765` reach the Mac; the Mac labels loopback peers as `usb`. Wi-Fi: phone broadcasts `BOUNCE?` on UDP 8766, Mac's `DiscoveryResponder` replies `BOUNCE:8765`, phone connects over TCP. A manual Mac IP in the Android app is the fallback. `BridgeClient.kt` handles USB/Wi-Fi failover and reconnects.
+
+**Android flow.** `BridgeService` is a `connectedDevice` foreground service holding a partial wake lock + low-latency Wi-Fi lock; it owns `BridgeClient`. `CallMonitor` (PhoneStateListener) produces call events, enriched by `ContactLookup`; `NotificationRelayService` (NotificationListenerService) mirrors notifications, skipping ongoing/media and the dialer's own missed-call notifications (calls come through the call channel). `CallController` executes Mac commands (answer/decline/hang up/call back) and `RemoteInput` replies. `WatchdogReceiver` (15-min) and `BootReceiver` restart the service. `BridgeState` / `Prefs` hold shared state and settings; `MainActivity` is setup UI and permissions.
+
+**Mac flow.** `BridgeServer` (Network.framework) accepts connections and frames NDJSON → `BridgeModel` (observable state, call history, notifications) → consumed by the menu bar UI (`Views.swift`, floating `IncomingCallPanel`/`MissedCallPanel`/`NotificationPanel`, looping `RingtonePlayer`) or printed by the CLI. The menu app has no Dock icon (`Info.plist`) and registers itself as a login item on first launch.

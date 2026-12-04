@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "DroidBridge"
+rootProject.name = "Bounce"
 include(":app")

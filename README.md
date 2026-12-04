@@ -1,4 +1,4 @@
-# DroidBridge
+# Bounce
 
 See incoming Android calls and app notifications on your Mac. One Android
 app, one Mac menu bar app, both USB and Wi-Fi, no cloud.
@@ -29,7 +29,7 @@ Android phone  ──USB (adb reverse) or Wi-Fi (auto-discovery)──▶  Mac
   that entry, or use Clear to remove them all.
 - **Menu bar app** — connection status, device, transport (USB/Wi-Fi),
   call history with duration and missed calls.
-- **CLI listener** — `droidbridge` prints call events in any terminal, useful
+- **CLI listener** — `bounce` prints call events in any terminal, useful
   for scripting and headless setups.
 - **USB and Wi-Fi** — USB uses `adb reverse`, Wi-Fi uses UDP discovery, no
   manual IP needed. The phone reconnects automatically.
@@ -50,8 +50,8 @@ If your Android SDK is not at `~/Library/Android/sdk`, edit
 ### 1. Build and start the Mac listener
 
 ```bash
-make app          # builds mac/build/DroidBridge.app
-open mac/build/DroidBridge.app
+make app          # builds mac/build/Bounce.app
+open mac/build/Bounce.app
 ```
 
 The phone icon appears in the menu bar. It has no Dock icon; quit it from the
@@ -74,7 +74,7 @@ make install
 adb reverse tcp:8765 tcp:8765
 ```
 
-Open **DroidBridge** on the phone and tap **Start bridge**. Grant phone
+Open **Bounce** on the phone and tap **Start bridge**. Grant phone
 permissions when asked (call state + call log are needed to read the number).
 
 Grant **Contacts** too if you want caller names and photos. Without it calls
@@ -88,7 +88,7 @@ a 15-minute watchdog restarts it if the vendor kills it. The service also
 starts by itself after a reboot or an app update.
 
 For app notifications, tap **Open notification access** in the app and allow
-DroidBridge under **Settings → Notifications → Device & app notifications**
+Bounce under **Settings → Notifications → Device & app notifications**
 (names differ slightly by vendor). The card turns green when it is on.
 
 ### 3. Call the phone
@@ -103,7 +103,7 @@ Incoming calls appear immediately:
 
 1. Phone and Mac on the same network.
 2. Start the Mac listener.
-3. Start the bridge on the phone. It broadcasts `DROIDBRIDGE?` on UDP 8766,
+3. Start the bridge on the phone. It broadcasts `BOUNCE?` on UDP 8766,
    the Mac answers, and the app connects over TCP 8765.
 
 No IP typing. If the network blocks broadcast, enter the Mac's IP in the
@@ -137,7 +137,7 @@ adb shell "cmd notification post -t 'Alice' test 'Hello from WhatsApp'"
 
 ```
 android/                 Kotlin app (no third-party runtime deps)
-  app/src/main/java/com/droidbridge/app/
+  app/src/main/java/com/bounce/app/
     MainActivity.kt      setup UI, permissions, status, log
     BridgeService.kt     foreground service, notification
     BridgeClient.kt      TCP NDJSON client, USB/Wi-Fi failover
@@ -147,12 +147,12 @@ android/                 Kotlin app (no third-party runtime deps)
     CallEvent.kt         protocol payloads
     NotificationEvent.kt
 mac/                     Swift package (SwiftUI + AppKit + Network)
-  Sources/DroidBridgeCore/
+  Sources/BounceCore/
     BridgeServer.swift   TCP listener, NDJSON framing
     DiscoveryResponder.swift
     BridgeModel.swift    observable state, call history
-  Sources/DroidBridgeMenu/   menu bar app + floating alert
-  Sources/droidbridge/       CLI listener
+  Sources/BounceMenu/   menu bar app + floating alert
+  Sources/bounce/       CLI listener
 scripts/simulate_call.py
 docs/PROTOCOL.md
 ```
@@ -167,19 +167,19 @@ reconnecting the cable.
 Enter the Mac's IP (`ipconfig getifaddr en0`) in the Android app.
 
 **Caller number is empty.** Android 10+ hides the number without the call log
-permission. Grant **Call logs** in system settings → Apps → DroidBridge →
+permission. Grant **Call logs** in system settings → Apps → Bounce →
 Permissions. Some carriers also withhold the number.
 
 **macOS asks about local network access.** Allow it. The listener needs
 incoming connections from the phone.
 
-**Phone kills the bridge.** Disable battery optimization for DroidBridge
+**Phone kills the bridge.** Disable battery optimization for Bounce
 (the **Allow background running** button does this). The foreground service
 notification should stay visible.
 
 **Connection drops when the screen turns off.** The bridge holds a partial
 wake lock and a high-performance Wi-Fi lock. If it still drops, the vendor
-battery manager is overriding them: allow DroidBridge under
+battery manager is overriding them: allow Bounce under
 **Battery → App launch / Background activity** (OPPO, Realme, Xiaomi, vivo),
 or lock the app in the recent-apps screen.
 
@@ -204,7 +204,7 @@ phone — the number is already filled in.
 
 - Answer/hang-up needs `ANSWER_PHONE_CALLS`; call back needs `CALL_PHONE`.
   Some vendors (Xiaomi, Samsung) additionally restrict call control to their
-  own dialer, in which case DroidBridge opens the dialer instead.
+  own dialer, in which case Bounce opens the dialer instead.
 - Replies only work for apps that publish a `RemoteInput` action (WhatsApp,
   Messenger, Telegram, Signal, most SMS apps). Others show a clear error.
 - Notification content depends on what the app publishes. Apps that hide

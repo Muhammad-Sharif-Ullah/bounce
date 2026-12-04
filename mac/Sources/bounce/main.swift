@@ -1,6 +1,6 @@
 import Foundation
 import AppKit
-import DroidBridgeCore
+import BounceCore
 
 // MARK: - Tiny argument parser
 
@@ -36,11 +36,11 @@ let options = Options.parse(Array(CommandLine.arguments.dropFirst()))
 
 if options.help {
     print("""
-    DroidBridge — receive call alerts from your Android phone
+    Bounce — receive call alerts from your Android phone
 
     USAGE
-      droidbridge [listen] [--port 8765] [--json]
-      droidbridge --help
+      bounce [listen] [--port 8765] [--json]
+      bounce --help
 
     USB
       adb reverse tcp:8765 tcp:8765
@@ -69,7 +69,7 @@ let server = BridgeServer(port: options.port)
 let discovery = DiscoveryResponder(tcpPort: options.port)
 
 server.onListening = { port in
-    print("DroidBridge listening on 0.0.0.0:\(port)")
+    print("Bounce listening on 0.0.0.0:\(port)")
     print("USB:   adb reverse tcp:\(port) tcp:\(port)")
     print("Wi-Fi: phone discovers this Mac automatically (UDP 8766)")
     print("")
@@ -143,7 +143,7 @@ discovery.start()
 
 signal(SIGINT, SIG_IGN)
 signal(SIGTERM, SIG_IGN)
-let signalQueue = DispatchQueue(label: "com.droidbridge.signals")
+let signalQueue = DispatchQueue(label: "com.bounce.signals")
 let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: signalQueue)
 let sigterm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: signalQueue)
 sigint.setEventHandler {

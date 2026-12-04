@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 PACKAGE := mac
-APP := mac/build/DroidBridge.app
+APP := mac/build/Bounce.app
 APK := android/app/build/outputs/apk/debug/app-debug.apk
 
 .PHONY: all app cli run listen apk install usb wifi simulate clean
@@ -19,7 +19,7 @@ run: app
 	open $(APP)
 
 listen: cli
-	mac/.build/release/droidbridge
+	mac/.build/release/bounce
 
 ## Android
 apk:
@@ -31,12 +31,12 @@ install: apk
 ## USB: forward the Mac's listener into the phone's localhost
 usb: install
 	adb reverse tcp:8765 tcp:8765
-	adb shell am start -n com.droidbridge.app/.MainActivity
+	adb shell am start -n com.bounce.app/.MainActivity
 	@echo "USB ready. Start the bridge in the app if it is not running."
 
 ## Wi-Fi needs no command: same network, app auto-discovers the Mac.
 wifi: install
-	@echo "Install done. Keep phone and Mac on the same Wi-Fi and open DroidBridge."
+	@echo "Install done. Keep phone and Mac on the same Wi-Fi and open Bounce."
 
 ## Demo without a phone
 simulate:
