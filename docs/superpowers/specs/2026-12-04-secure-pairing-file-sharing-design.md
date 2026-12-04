@@ -135,8 +135,9 @@ instructions (see mockup).
    discovery or manual IP, connects with TLS accepting the presented Mac cert
    *for this session only*, picks 16 fresh random bytes `Np` and sends
    `{"v":2,"type":"pair","mode":"code","device":…,"deviceId":…,"commit":<base64url(SHA-256(Np))>}`.
-   A missing commit, or one that is not 32 bytes, fails the attempt
-   (`paired ok:false`, "Pairing failed", close).
+   A missing commit, or one that is not strict unpadded base64url of 32 bytes
+   (43 characters), fails the attempt (`paired ok:false`, "Pairing failed",
+   close).
 2. Mac stores the commit, picks 16 fresh random bytes `Nm` for this attempt
    and replies `{"v":2,"type":"pair_code","nonce":<base64url(Nm)>}`. It shows
    no code yet, but the phone already holds the one code slot ("Another phone
@@ -144,7 +145,8 @@ instructions (see mockup).
 3. Phone reveals `{"v":2,"type":"pair_nonce","nonce":<base64url(Np)>}`. The
    Mac accepts exactly one `pair_nonce` per attempt, only after `pair_code`
    and only from the pairing phone, and checks in constant time that `Np` is
-   16 bytes and SHA-256(`Np`) equals the commit; anything else fails as above.
+   16 bytes (strict base64url, 22 characters) and SHA-256(`Np`) equals the
+   commit; anything else fails as above.
    A phone that gets `pair_code` without a valid 16-byte nonce fails too.
 4. Both sides compute `code` = big-endian UInt32 of the first 4 bytes of
    SHA-256(UTF-8 `"bounce-pair-v2"` ‖ macFp ‖ phoneFp ‖ Np ‖ Nm), mod 1 000 000,
@@ -152,10 +154,18 @@ instructions (see mockup).
    `pair_nonce`, the Mac right after checking it. A MITM substitutes
    certificates on both legs, but it must commit to its `Np` towards the Mac
    before it learns `Nm`, and it learns the phone's `Np` only after it sent
-   its own `Nm` to the phone, so it cannot grind a certificate until both
-   codes match: they agree by chance with probability 10⁻⁶ per attempt
-   (commitment-based short authentication string, as in Bluetooth numeric
-   comparison).
+   its own `Nm` to the phone (commitment-based short authentication string,
+   as in Bluetooth numeric comparison). The commitment alone is not enough:
+   on the Mac leg the MITM, once it has `Nm`, can compute the Mac's code
+   before revealing, and silently abort and reconnect for a fresh `Nm`
+   whenever it would not match the code the real phone shows. So **each
+   pairing window allows at most 3 failed code attempts**: every attempt that
+   got `pair_code` and then ends without success (closed connection before or
+   after the reveal, bad reveal, early or duplicate message, cancel or reject
+   on either side) counts against the window, and the third closes it
+   visibly ("Pairing failed — open Pair a phone again"); any later `pair` on
+   it is refused. A new window starts at 0. This bounds a MITM to about
+   3 × 10⁻⁶ per window, and each window needs the user to open it again.
 5. User checks the codes match and taps **Pair** on both. Each side sends
    `{"type":"pair_confirm","ok":true}`; only when both confirmations arrive
    do both store the other's fingerprint. Cancel / mismatch / timeout →

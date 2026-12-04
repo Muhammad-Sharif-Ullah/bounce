@@ -35,6 +35,28 @@ public final class PairingSession {
 
     private func openLocked(at date: Date) -> Bool { !used && date < expiresAt }
 
+    /// Code attempts per window that may end without success before the window closes. A MITM
+    /// who learns Nm can compute the Mac's code and abort when it won't match the phone's; this
+    /// bounds it to about 3 × 10⁻⁶ per window instead of letting it retry for 120 s.
+    public static let maxFailedCodeAttempts = 3
+
+    private var failedCodeAttemptCount = 0
+
+    public var failedCodeAttempts: Int {
+        lock.lock(); defer { lock.unlock() }
+        return failedCodeAttemptCount
+    }
+
+    /// Counts one code attempt that got `pair_code` and then ended without success. Returns the
+    /// new count; at `maxFailedCodeAttempts` the session is used up (no further pairing).
+    @discardableResult
+    public func recordFailedCodeAttempt() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        failedCodeAttemptCount += 1
+        if failedCodeAttemptCount >= Self.maxFailedCodeAttempts { used = true }
+        return failedCodeAttemptCount
+    }
+
     /// True only once, only while open, and only for a proof made with this session's secret over
     /// the Mac's and this phone's fingerprints. A wrong proof does not burn the secret.
     public func acceptQR(proof: Data, phoneFingerprint: Data, at date: Date = Date()) -> Bool {

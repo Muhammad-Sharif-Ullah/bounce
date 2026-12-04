@@ -23,6 +23,7 @@ import com.bounce.app.MainActivity.Companion.COLOR_CARD
 import com.bounce.app.MainActivity.Companion.COLOR_MUTED
 import com.bounce.app.MainActivity.Companion.COLOR_TEXT
 import com.bounce.app.MainActivity.Companion.COLOR_WARN
+import com.bounce.app.security.CodePairingFlow
 import com.bounce.app.security.Identity
 import com.bounce.app.security.LineSplitter
 import com.bounce.app.security.Pairing
@@ -152,7 +153,7 @@ class PairActivity : Activity() {
                     continue   // unreachable, or not the Mac in the QR code
                 }
                 a.converse(socket, uri.fingerprint, PairingWire.pairQr(proof, Battery.deviceName(), Battery.deviceId(this)),
-                    codeMode = false, fallbackName = uri.name, replyDeadline = deadline,
+                    codeFlow = null, fallbackName = uri.name, replyDeadline = deadline,
                     storeHosts = PairingWire.qrHostsToStore(host, uri.hosts))
                 return@start
             }
@@ -217,10 +218,9 @@ class PairActivity : Activity() {
                 a.fail("Pairing failed", "The Mac sent no certificate")
                 return@start
             }
-            // Commit to a fresh Np now; it is revealed only after the Mac has sent its Nm.
-            val phoneNonce = Pairing.newNonce()
-            a.converse(socket, macFp, PairingWire.pairCode(Battery.deviceName(), Battery.deviceId(this), phoneNonce),
-                codeMode = true, phoneNonce = phoneNonce, fallbackName = "",
+            // Commits to a fresh Np now; it is revealed only after the Mac has sent its Nm.
+            val flow = CodePairingFlow(macFp, Identity.fingerprint(), Battery.deviceName(), Battery.deviceId(this))
+            a.converse(socket, macFp, flow.pairLine, codeFlow = flow, fallbackName = "",
                 replyDeadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS,
                 storeHosts = PairingWire.hostsToStore(host))
         }
@@ -322,15 +322,15 @@ class PairActivity : Activity() {
          * then [REPLY_TIMEOUT_MS] once both sides confirmed. On success, [storeHosts] become the
          * Mac's lastHosts (never loopback).
          *
-         * Code mode: [first] commits to [phoneNonce]; on `pair_code` the phone reveals it with
-         * `pair_nonce` and only then shows the code derived from both fingerprints and both nonces.
+         * Code mode ([codeFlow] non-null, [first] is its `pair` with the commit): the flow decides
+         * the order — reveal Np only after `pair_code`, show the code only after the reveal,
+         * ignore later `pair_code`s, confirm only after the code was shown.
          */
         fun converse(
             socket: SSLSocket,
             macFp: ByteArray,
             first: String,
-            codeMode: Boolean,
-            phoneNonce: ByteArray? = null,
+            codeFlow: CodePairingFlow?,
             fallbackName: String,
             replyDeadline: Long,
             storeHosts: List<String>,
@@ -342,17 +342,15 @@ class PairActivity : Activity() {
             socket.soTimeout = POLL_MS
             write(out, first)
             var deadline: Long? = replyDeadline
-            var codeShown = false
-            var phoneConfirmed = false
             var macConfirmed = false
             while (true) {
                 if (cancelled) {
-                    if (codeShown) try { write(out, PairingWire.confirm(false)) } catch (_: Exception) {}
+                    if (codeFlow?.codeShown == true) try { write(out, PairingWire.confirm(false)) } catch (_: Exception) {}
                     return
                 }
-                if (codeShown && confirmed && !phoneConfirmed) {
-                    write(out, PairingWire.confirm(true))
-                    phoneConfirmed = true
+                val confirmLine = if (confirmed) codeFlow?.confirm() else null
+                if (confirmLine != null) {
+                    write(out, confirmLine)
                     deadline = if (macConfirmed) System.currentTimeMillis() + REPLY_TIMEOUT_MS else null
                 }
                 val limit = deadline
@@ -371,22 +369,24 @@ class PairActivity : Activity() {
                 }
                 for (line in lines.feed(buffer, n)) {
                     when (val reply = PairingWire.parse(line)) {
-                        is PairingWire.Reply.Code -> if (codeMode && !codeShown) {
-                            val np = phoneNonce ?: throw IllegalStateException("No phone nonce")
-                            // Reveal Np first: the Mac shows its code only after checking it.
-                            write(out, PairingWire.nonce(np))
-                            val shown = Pairing.code(macFp, Identity.fingerprint(), np, reply.macNonce)
-                            codeShown = true
-                            deadline = null
-                            ui { showCode(this, shown) }
+                        is PairingWire.Reply.Code -> {
+                            // Null (ignored) in QR mode and for any pair_code after the first.
+                            val reveal = codeFlow?.onPairCode(reply.macNonce)
+                            if (reveal != null) {
+                                // Reveal Np first: the Mac shows its code only after checking it.
+                                write(out, reveal)
+                                val shown = codeFlow.onRevealSent() ?: throw IllegalStateException("No code")
+                                deadline = null
+                                ui { showCode(this, shown) }
+                            }
                         }
                         PairingWire.Reply.MacConfirmed -> {
                             macConfirmed = true
-                            if (phoneConfirmed) deadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS
+                            if (codeFlow?.confirmed == true) deadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS
                             ui { macConfirmedView.visibility = View.VISIBLE }
                         }
                         is PairingWire.Reply.Paired -> {
-                            if (codeMode && !phoneConfirmed) {
+                            if (codeFlow != null && !codeFlow.confirmed) {
                                 // The phone's user must confirm too; a Mac that skips that is not trusted.
                                 fail("Pairing failed", "The Mac paired before this phone confirmed.")
                                 return

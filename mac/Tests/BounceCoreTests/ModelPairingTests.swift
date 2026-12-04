@@ -59,8 +59,8 @@ final class ModelPairingTests: XCTestCase {
     /// Steps 1–3: commit, read Nm from `pair_code`, reveal Np. Returns both nonces.
     @discardableResult
     private func codePair(_ model: BounceModel, _ peer: Peer, device: String = "Pixel",
-                          deviceId: String = "d1") throws -> (np: Data, nm: Data) {
-        let np = sendCommit(model, peer, device: device, deviceId: deviceId)
+                          deviceId: String = "d1", np: Data = Pairing.newNonce()) throws -> (np: Data, nm: Data) {
+        sendCommit(model, peer, device: device, deviceId: deviceId, np: np)
         let nm = try macNonce(sentTo: peer)
         model.ingest(BounceMessage(type: "pair_nonce", nonce: Pairing.base64url(np)), peer: peer)
         return (np, nm)
@@ -68,6 +68,153 @@ final class ModelPairingTests: XCTestCase {
 
     private func failed(_ peer: Peer) -> Bool {
         sentTo(peer).contains { $0.type == "paired" && $0.ok == false }
+    }
+
+    /// A phone (or MITM) that commits, gets `pair_code` and closes without revealing.
+    private func commitThenClose(_ model: BounceModel, host: String) -> Peer {
+        let peer = Peer(host: host, fingerprint: Data(repeating: 0x77, count: 32))
+        sendCommit(model, peer)
+        XCTAssertTrue(sentTo(peer).contains { $0.type == "pair_code" }, host)
+        model.connectionClosed(peer.id)
+        return peer
+    }
+
+    // MARK: - Failed-attempt limit (silent grinding on the Mac leg)
+
+    func testThreeSilentAbortsEndTheWindow() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        let session = try XCTUnwrap(model.pairing)
+
+        _ = commitThenClose(model, host: "m1")
+        XCTAssertEqual(session.failedCodeAttempts, 1)
+        XCTAssertNotNil(model.pairing)
+        _ = commitThenClose(model, host: "m2")
+        XCTAssertEqual(session.failedCodeAttempts, 2)
+        XCTAssertNotNil(model.pairing)
+        XCTAssertTrue(model.isPairingOpenForServer())
+        let third = commitThenClose(model, host: "m3")
+        XCTAssertEqual(session.failedCodeAttempts, 3)
+        XCTAssertTrue(sentTo(third).contains { $0.message == BounceModel.codeLockoutMessage })
+
+        // The window is closed and refuses any later pair.
+        XCTAssertNil(model.pairing)
+        XCTAssertNil(model.pendingCode)
+        XCTAssertFalse(model.isPairingOpenForServer())
+        XCTAssertFalse(session.isOpen())
+        let late = Peer(host: "late", fingerprint: phoneFp)
+        sendCommit(model, late)
+        XCTAssertTrue(failed(late))
+        XCTAssertFalse(sentTo(late).contains { $0.type == "pair_code" })
+    }
+
+    func testEveryUnsuccessfulAttemptCounts() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        let session = try XCTUnwrap(model.pairing)
+        // Bad reveal.
+        let a = Peer(host: "a", fingerprint: phoneFp)
+        sendCommit(model, a)
+        model.ingest(BounceMessage(type: "pair_nonce", nonce: Pairing.base64url(Pairing.newNonce())), peer: a)
+        XCTAssertEqual(session.failedCodeAttempts, 1)
+        // Mac rejects the code.
+        let b = Peer(host: "b", fingerprint: phoneFp)
+        try codePair(model, b)
+        model.rejectCode(peerID: b.id)
+        XCTAssertEqual(session.failedCodeAttempts, 2)
+        // Confirm before reveal: the third failure ends the window and that phone is told why.
+        let c = Peer(host: "c", fingerprint: phoneFp)
+        sendCommit(model, c)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: c)
+        XCTAssertNil(model.pairing)
+        XCTAssertTrue(sentTo(c).contains { $0.type == "paired" && $0.ok == false && $0.message == BounceModel.codeLockoutMessage })
+    }
+
+    func testDuplicatePairAndPhoneCancelCount() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        let session = try XCTUnwrap(model.pairing)
+        let a = Peer(host: "a", fingerprint: phoneFp)
+        sendCommit(model, a)
+        sendCommit(model, a)                           // duplicate pair
+        XCTAssertEqual(session.failedCodeAttempts, 1)
+        let b = Peer(host: "b", fingerprint: phoneFp)
+        try codePair(model, b)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: false), peer: b)
+        XCTAssertEqual(session.failedCodeAttempts, 2)
+        XCTAssertNotNil(model.pairing)
+    }
+
+    func testAttemptsWithoutPairCodeDoNotCount() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        let session = try XCTUnwrap(model.pairing)
+        for host in ["a", "b", "c", "d"] {
+            model.ingest(BounceMessage(type: "pair", device: "X", deviceId: "d", mode: "code", commit: "bad"),
+                         peer: Peer(host: host, fingerprint: phoneFp))
+        }
+        XCTAssertEqual(session.failedCodeAttempts, 0)
+        XCTAssertNotNil(model.pairing)
+    }
+
+    func testLegitimatePairingAfterTwoAbortsSucceeds() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        _ = commitThenClose(model, host: "m1")
+        _ = commitThenClose(model, host: "m2")
+        let peer = Peer(host: "h", fingerprint: phoneFp)
+        try codePair(model, peer)
+        let pending = try XCTUnwrap(model.pendingCode)
+        model.confirmCode(peerID: pending.peerID, code: pending.code)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: peer)
+        XCTAssertTrue(model.trust.isTrusted(phoneFp))
+    }
+
+    func testLegitimatePairingAfterOneAbortSucceeds() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        _ = commitThenClose(model, host: "m1")
+        let peer = Peer(host: "h", fingerprint: phoneFp)
+        try codePair(model, peer)
+        let pending = try XCTUnwrap(model.pendingCode)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: peer)
+        model.confirmCode(peerID: pending.peerID, code: pending.code)
+        XCTAssertTrue(model.trust.isTrusted(phoneFp))
+    }
+
+    func testNewWindowResetsTheCount() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        for host in ["m1", "m2", "m3"] { _ = commitThenClose(model, host: host) }
+        XCTAssertNil(model.pairing)
+        model.openPairing()
+        XCTAssertEqual(model.pairing?.failedCodeAttempts, 0)
+        let peer = Peer(host: "h", fingerprint: phoneFp)
+        try codePair(model, peer)
+        let pending = try XCTUnwrap(model.pendingCode)
+        model.confirmCode(peerID: pending.peerID, code: pending.code)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: peer)
+        XCTAssertTrue(model.trust.isTrusted(phoneFp))
+    }
+
+    /// A guessed Mac confirm before the code exists is not remembered.
+    func testMacConfirmGuessBeforeRevealDoesNotCount() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        let peer = Peer(host: "h", fingerprint: phoneFp)
+        let np = sendCommit(model, peer)
+        let nm = try macNonce(sentTo: peer)
+        let macFp = try XCTUnwrap(model.pairing?.macFingerprint)
+        let real = Pairing.code(macFingerprint: macFp, phoneFingerprint: phoneFp, phoneNonce: np, macNonce: nm)
+        model.confirmCode(peerID: peer.id, code: real)       // even the right code, before the reveal
+        model.confirmCode(peerID: peer.id, code: "000000")
+        model.ingest(BounceMessage(type: "pair_nonce", nonce: Pairing.base64url(np)), peer: peer)
+        XCTAssertEqual(model.pendingCode?.code, real)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: peer)
+        XCTAssertFalse(model.trust.isTrusted(phoneFp), "the Mac user has not confirmed the shown code")
+        XCTAssertNotNil(model.pendingCode)
+        model.confirmCode(peerID: peer.id, code: real)
+        XCTAssertTrue(model.trust.isTrusted(phoneFp))
     }
 
     func testOfflinePairedPhonesListedFromTrustStore() {
@@ -298,24 +445,30 @@ final class ModelPairingTests: XCTestCase {
     /// phone that took the slot.
     func testStaleConfirmDoesNotTrustNewPendingPhone() throws {
         let model = makeObservedModel()
+        let nm = Data(repeating: 0x04, count: 16)
+        model.makeNonce = { nm }                             // fixed Mac nonce: codes are predictable
         model.openPairing()
+        let macFp = try XCTUnwrap(model.pairing?.macFingerprint)
         let phoneA = Peer(host: "a", fingerprint: phoneFp)
-        try codePair(model, phoneA)
+        try codePair(model, phoneA, np: Data(repeating: 0x03, count: 16))
         let rendered = try XCTUnwrap(model.pendingCode)     // what the dialog shows
 
-        // A cancels, the attacker grabs the slot before the user clicks.
+        // A cancels, the attacker grabs the slot before the user clicks. Its nonce is chosen so its
+        // code differs from the rendered one, so every stale combination below is exercised.
         model.ingest(BounceMessage(type: "pair_confirm", ok: false), peer: phoneA)
         let attackerFp = Data(64..<96)
         let attacker = Peer(host: "evil", fingerprint: attackerFp)
-        try codePair(model, attacker)
+        let attackerNp = try XCTUnwrap((0...255).lazy.map { Data(repeating: UInt8($0), count: 16) }.first {
+            Pairing.code(macFingerprint: macFp, phoneFingerprint: attackerFp, phoneNonce: $0, macNonce: nm) != rendered.code
+        })
+        try codePair(model, attacker, np: attackerNp)
         let current = try XCTUnwrap(model.pendingCode)
         XCTAssertEqual(current.peerID, attacker.id)
+        XCTAssertNotEqual(current.code, rendered.code)
 
         model.confirmCode(peerID: rendered.peerID, code: rendered.code)
-        if current.code != rendered.code {
-            model.confirmCode(peerID: current.peerID, code: rendered.code)     // right peer, stale code
-        }
-        model.confirmCode(peerID: rendered.peerID, code: current.code)         // stale peer, right code
+        model.confirmCode(peerID: current.peerID, code: rendered.code)     // right peer, stale code
+        model.confirmCode(peerID: rendered.peerID, code: current.code)     // stale peer, right code
         model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: attacker)
         XCTAssertFalse(model.trust.isTrusted(attackerFp))
         XCTAssertFalse(model.trust.isTrusted(phoneFp))

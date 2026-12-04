@@ -59,6 +59,17 @@ public enum Pairing {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// Strict base64url for the code-pairing `commit` and `nonce`: URL alphabet only, no padding,
+    /// exactly the length that `byteCount` bytes encode to, and canonical (unused bits zero).
+    public static func fromBase64urlStrict(_ s: String, byteCount: Int) -> Data? {
+        let expectedLength = (byteCount * 4 + 2) / 3
+        guard s.utf8.count == expectedLength,
+              s.utf8.allSatisfy({ ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A)
+                                  || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2D || $0 == 0x5F }),
+              let d = fromBase64url(s), d.count == byteCount, base64url(d) == s else { return nil }
+        return d
+    }
+
     public static func fromBase64url(_ s: String) -> Data? {
         var b = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while b.count % 4 != 0 { b += "=" }

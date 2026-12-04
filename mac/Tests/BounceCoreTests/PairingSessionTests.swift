@@ -49,6 +49,16 @@ final class PairingSessionTests: XCTestCase {
         XCTAssertFalse(s.isOpen(at: later))
     }
 
+    func testFailedCodeAttemptsCountPerWindow() {
+        let s = PairingSession(macFingerprint: macFp)
+        XCTAssertEqual(PairingSession.maxFailedCodeAttempts, 3)
+        XCTAssertEqual(s.failedCodeAttempts, 0)
+        XCTAssertEqual(s.recordFailedCodeAttempt(), 1)
+        XCTAssertEqual(s.recordFailedCodeAttempt(), 2)
+        XCTAssertEqual(s.failedCodeAttempts, 2)
+        XCTAssertEqual(PairingSession(macFingerprint: macFp).failedCodeAttempts, 0, "a new window starts at 0")
+    }
+
     func testRevealMatchesOnlyTheCommittedSixteenByteNonce() {
         let np = Data(repeating: 0x03, count: 16)
         let commit = Pairing.commitment(nonce: np)

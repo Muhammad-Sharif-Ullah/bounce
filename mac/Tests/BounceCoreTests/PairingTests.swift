@@ -23,6 +23,19 @@ final class PairingTests: XCTestCase {
     func testCommitment() {
         XCTAssertEqual(Pairing.base64url(Pairing.commitment(nonce: np)), "Y5n22GOwj0ZSs0LC4TULTAHikTMtnYTYS1db9ycol9I")
     }
+    func testStrictBase64urlForCommitAndNonce() {
+        XCTAssertEqual(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDAw", byteCount: 16), np)
+        XCTAssertEqual(Pairing.fromBase64urlStrict("Y5n22GOwj0ZSs0LC4TULTAHikTMtnYTYS1db9ycol9I", byteCount: 32),
+                       Pairing.commitment(nonce: np))
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDAw==", byteCount: 16), "padding")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDA+", byteCount: 16), "standard alphabet +")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDA/", byteCount: 16), "standard alphabet /")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMD", byteCount: 16), "short")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDAwM", byteCount: 16), "long")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDAx", byteCount: 16), "non-canonical trailing bits")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMD Aw", byteCount: 16), "whitespace")
+        XCTAssertNil(Pairing.fromBase64urlStrict("AwMDAwMDAwMDAwMDAwMDAw", byteCount: 32), "wrong size")
+    }
     func testNonceIsSixteenRandomBytes() {
         let a = Pairing.newNonce(), b = Pairing.newNonce()
         XCTAssertEqual(a.count, 16)
