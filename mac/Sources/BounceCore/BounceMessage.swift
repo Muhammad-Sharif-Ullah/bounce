@@ -44,6 +44,10 @@ public struct BounceMessage: Codable, Sendable {
     public var mime: String?
     public var mode: String?
     public var proof: String?
+    /// Code pairing: base64url SHA-256 of the phone's nonce, in `pair`.
+    public var commit: String?
+    /// Code pairing: base64url nonce, in `pair_code` (Mac's) and `pair_nonce` (phone's).
+    public var nonce: String?
     public var files: [FileEntry]?
 
     public static let protocolVersion = 2
@@ -80,6 +84,8 @@ public struct BounceMessage: Codable, Sendable {
         mime: String? = nil,
         mode: String? = nil,
         proof: String? = nil,
+        commit: String? = nil,
+        nonce: String? = nil,
         files: [FileEntry]? = nil
     ) {
         self.v = v
@@ -113,6 +119,8 @@ public struct BounceMessage: Codable, Sendable {
         self.mime = mime
         self.mode = mode
         self.proof = proof
+        self.commit = commit
+        self.nonce = nonce
         self.files = files
     }
 

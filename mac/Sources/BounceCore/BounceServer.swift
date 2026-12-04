@@ -36,7 +36,7 @@ public final class BounceServer {
 
     static let receiveSize = 256 * 1024
     static let handshakeTimeout: TimeInterval = 15
-    private static let pairingTypes: Set<String> = ["pair", "pair_confirm"]
+    private static let pairingTypes: Set<String> = ["pair", "pair_nonce", "pair_confirm"]
     private static let fileTypes: Set<String> = ["file_push", "file_fetch"]
 
     private final class Client {

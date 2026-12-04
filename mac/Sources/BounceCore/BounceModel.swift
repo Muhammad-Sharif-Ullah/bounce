@@ -31,7 +31,8 @@ public final class BounceModel: ObservableObject {
     }
     /// The open pairing window, if any. Ends on expiry, on `closePairing()` or when a phone pairs.
     @Published public private(set) var pairing: PairingSession?
-    /// A phone pairing by code: the code to show on the Mac until both sides confirm.
+    /// A phone pairing by code: the code to show on the Mac until both sides confirm. Set only
+    /// once the phone has revealed the nonce it committed to (see `CodeAttempt`).
     @Published public private(set) var pendingCode: (peerID: UUID, phoneFingerprint: Data, code: String, name: String)?
 
     /// Fired exactly once when a call starts ringing.
@@ -66,8 +67,24 @@ public final class BounceModel: ObservableObject {
     /// The current session, readable from the server queue (`pairingOpen`).
     private let sessionBox = SessionBox()
     private var expiryWork: DispatchWorkItem?
-    /// The `deviceId` sent with the pending code `pair` message.
-    private var pendingDeviceId: String?
+    /// The one code pairing in progress, from its `pair` on (before `pendingCode` is set), so a
+    /// second phone cannot race in while the first has not revealed its nonce yet.
+    private struct CodeAttempt {
+        let peerID: UUID
+        let phoneFingerprint: Data
+        let name: String
+        /// The `deviceId` sent with `pair`.
+        let deviceId: String?
+        /// SHA-256 of the phone's nonce, from `pair`.
+        let commit: Data
+        /// The Mac's nonce, sent in `pair_code`.
+        let macNonce: Data
+        /// Set by the one accepted `pair_nonce`.
+        var revealed = false
+    }
+    private var codeAttempt: CodeAttempt?
+    /// Test hook: pairing messages sent to a phone (`pair_code`, `paired`, `pair_confirm`).
+    var onPairingSend: ((BounceMessage, UUID) -> Void)?
     /// Phone id → certificate fingerprint of its newest trusted connection.
     private var fingerprintByPhone: [String: Data] = [:]
 
@@ -224,10 +241,10 @@ public final class BounceModel: ObservableObject {
             endPairing(failure: "Pairing timed out")
             return
         }
-        server?.send(BounceMessage(type: "pair_confirm", ok: true), to: pending.peerID)
+        sendPairing(BounceMessage(type: "pair_confirm", ok: true), to: pending.peerID)
         if session.confirm(phoneFingerprint: pending.phoneFingerprint, side: .mac) {
             completePairing(peerID: pending.peerID, fingerprint: pending.phoneFingerprint,
-                            name: pending.name, deviceId: pendingDeviceId)
+                            name: pending.name, deviceId: codeAttempt?.deviceId)
         }
     }
 
@@ -237,12 +254,10 @@ public final class BounceModel: ObservableObject {
             NSLog("Bounce: ignoring code rejection for a pairing that is no longer pending")
             return
         }
-        sessionBox.get()?.cancel(phoneFingerprint: pending.phoneFingerprint)
-        pendingCode = nil
-        pendingDeviceId = nil
-        server?.send(BounceMessage(type: "pair_confirm", ok: false), to: pending.peerID)
-        server?.send(BounceMessage(type: "paired", ok: false, message: "Code rejected on the Mac"),
-                     toAndClose: pending.peerID)
+        dropCodeAttempt()
+        sendPairing(BounceMessage(type: "pair_confirm", ok: false), to: pending.peerID)
+        sendPairing(BounceMessage(type: "paired", ok: false, message: "Code rejected on the Mac"),
+                    to: pending.peerID, andClose: true)
     }
 
     /// For tests: what the server's `pairingOpen` closure currently answers.
@@ -263,26 +278,69 @@ public final class BounceModel: ObservableObject {
             }
             completePairing(peerID: peer.id, fingerprint: peer.fingerprint, name: name, deviceId: message.deviceId)
         case "code":
-            if let pending = pendingCode, pending.peerID != peer.id {
-                failPairing(peer, "Another phone is pairing with this Mac")
+            // One code pairing at a time, pending from its `pair` on; one `pair` per attempt.
+            if let attempt = codeAttempt {
+                if attempt.peerID == peer.id {
+                    failCodePairing(peer, "Pairing failed")
+                } else {
+                    failPairing(peer, "Another phone is pairing with this Mac")
+                }
                 return
             }
+            guard let commit = message.commit.flatMap(Pairing.fromBase64url), commit.count == 32 else {
+                failPairing(peer, "Pairing failed")
+                return
+            }
+            // Nm is fresh per attempt and sent only now, after both TLS identities are fixed and
+            // the phone has committed to Np. No code is shown until the phone reveals Np.
+            let macNonce = Pairing.newNonce()
             session.cancel(phoneFingerprint: peer.fingerprint)
-            pendingCode = (peerID: peer.id, phoneFingerprint: peer.fingerprint,
-                           code: session.code(for: peer.fingerprint), name: name)
-            pendingDeviceId = message.deviceId
-            server?.send(BounceMessage(type: "pair_code"), to: peer.id)
+            codeAttempt = CodeAttempt(peerID: peer.id, phoneFingerprint: peer.fingerprint, name: name,
+                                      deviceId: message.deviceId, commit: commit, macNonce: macNonce)
+            sendPairing(BounceMessage(type: "pair_code", nonce: Pairing.base64url(macNonce)), to: peer.id)
         default:
             failPairing(peer, "Unknown pairing mode")
         }
     }
 
+    /// The phone reveals the nonce it committed to in `pair`. Accepted once, only from the phone
+    /// holding the attempt, and only if SHA-256(nonce) equals the commit; then the code is shown.
+    private func handlePairNonce(_ message: BounceMessage, peer: Peer) {
+        guard let session = sessionBox.get(), session.isOpen() else {
+            failPairing(peer, "Pairing is not open on this Mac")
+            return
+        }
+        guard var attempt = codeAttempt, attempt.peerID == peer.id,
+              attempt.phoneFingerprint == peer.fingerprint else {
+            // Before `pair`, or from a phone other than the one pairing: leave that one alone.
+            failPairing(peer, "No code pairing in progress")
+            return
+        }
+        guard !attempt.revealed,
+              let nonce = message.nonce.flatMap(Pairing.fromBase64url),
+              PairingSession.revealMatches(nonce: nonce, commit: attempt.commit) else {
+            failCodePairing(peer, "Pairing failed")
+            return
+        }
+        attempt.revealed = true
+        codeAttempt = attempt
+        pendingCode = (peerID: peer.id, phoneFingerprint: peer.fingerprint,
+                       code: session.code(for: peer.fingerprint, phoneNonce: nonce, macNonce: attempt.macNonce),
+                       name: attempt.name)
+    }
+
     private func handlePairConfirm(_ message: BounceMessage, peer: Peer) {
+        if message.ok != true, codeAttempt?.peerID == peer.id {
+            dropCodeAttempt()
+            failPairing(peer, "Pairing cancelled on the phone")
+            return
+        }
         guard let pending = pendingCode, pending.peerID == peer.id,
               pending.phoneFingerprint == peer.fingerprint else {
             // A repeat after this phone already paired: it has had `paired ok:true`; stay quiet.
             if trust.isTrusted(peer.fingerprint) { return }
-            failPairing(peer, "No code pairing in progress")
+            // Also a confirm before `pair_nonce`: that ends this phone's attempt.
+            failCodePairing(peer, "No code pairing in progress")
             return
         }
         guard let session = sessionBox.get(), session.isOpen() else {
@@ -290,20 +348,41 @@ public final class BounceModel: ObservableObject {
             return
         }
         guard message.ok == true else {
-            session.cancel(phoneFingerprint: peer.fingerprint)
-            pendingCode = nil
-            pendingDeviceId = nil
+            dropCodeAttempt()
             failPairing(peer, "Pairing cancelled on the phone")
             return
         }
         if session.confirm(phoneFingerprint: peer.fingerprint, side: .phone) {
-            completePairing(peerID: peer.id, fingerprint: peer.fingerprint, name: pending.name, deviceId: pendingDeviceId)
+            completePairing(peerID: peer.id, fingerprint: peer.fingerprint, name: pending.name,
+                            deviceId: codeAttempt?.deviceId)
         }
     }
 
     private func failPairing(_ peer: Peer, _ reason: String) {
         NSLog("Bounce: pairing with %@ failed: %@", Pairing.hexPrefix(peer.fingerprint), reason)
-        server?.send(BounceMessage(type: "paired", ok: false, message: reason), toAndClose: peer.id)
+        sendPairing(BounceMessage(type: "paired", ok: false, message: reason), to: peer.id, andClose: true)
+    }
+
+    /// Fails `peer`; if it holds the code attempt, the attempt ends too (the window stays open).
+    private func failCodePairing(_ peer: Peer, _ reason: String) {
+        if codeAttempt?.peerID == peer.id { dropCodeAttempt() }
+        failPairing(peer, reason)
+    }
+
+    /// Forgets the code attempt, its shown code and the session's confirmations for that phone.
+    private func dropCodeAttempt() {
+        if let attempt = codeAttempt { sessionBox.get()?.cancel(phoneFingerprint: attempt.phoneFingerprint) }
+        codeAttempt = nil
+        if pendingCode != nil { pendingCode = nil }
+    }
+
+    private func sendPairing(_ message: BounceMessage, to peerID: UUID, andClose: Bool = false) {
+        onPairingSend?(message, peerID)
+        if andClose {
+            server?.send(message, toAndClose: peerID)
+        } else {
+            server?.send(message, to: peerID)
+        }
     }
 
     /// Stores the phone, ends the session, replies `paired ok` and then closes every pairing-only
@@ -332,29 +411,33 @@ public final class BounceModel: ObservableObject {
         NSLog("Bounce: paired %@ (%@)", name, Pairing.hexPrefix(fingerprint))
 
         // A different phone waiting in the code slot (QR pair won the race) is told why it loses.
-        let loser = pendingCode.flatMap { $0.peerID == peerID ? nil : $0.peerID }
+        let loser = codeAttempt.flatMap { $0.peerID == peerID ? nil : $0.peerID }
         clearPairingState()
+        let lost = BounceMessage(type: "paired", ok: false, message: "Another phone paired")
+        let paired = BounceMessage(type: "paired", name: macName, ok: true)
+        if let loser { onPairingSend?(lost, loser) }
+        onPairingSend?(paired, peerID)
         guard let server else { return }
         let sent = DispatchGroup()
         if let loser {
             sent.enter()
-            server.send(BounceMessage(type: "paired", ok: false, message: "Another phone paired"), to: loser) {
-                sent.leave()
-            }
+            server.send(lost, to: loser) { sent.leave() }
         }
         sent.enter()
-        server.send(BounceMessage(type: "paired", name: macName, ok: true), to: peerID) { sent.leave() }
+        server.send(paired, to: peerID) { sent.leave() }
         sent.notify(queue: .main) { server.closePairingOnly() }
     }
 
-    /// Ends the session. If a code pairing was pending and `failure` is given, that phone is told
-    /// first; then every pairing-only connection is closed.
+    /// Ends the session. If a code pairing was in progress and `failure` is given, that phone is
+    /// told first; then every pairing-only connection is closed.
     private func endPairing(failure: String?) {
-        let pending = pendingCode
+        let pending = codeAttempt?.peerID
         clearPairingState()
+        let reply = failure.map { BounceMessage(type: "paired", ok: false, message: $0) }
+        if let reply, let pending { onPairingSend?(reply, pending) }
         guard let server else { return }
-        if let failure, let pending {
-            server.send(BounceMessage(type: "paired", ok: false, message: failure), to: pending.peerID) {
+        if let reply, let pending {
+            server.send(reply, to: pending) {
                 server.closePairingOnly()
             }
         } else {
@@ -368,7 +451,7 @@ public final class BounceModel: ObservableObject {
         sessionBox.set(nil)
         if pairing != nil { pairing = nil }
         if pendingCode != nil { pendingCode = nil }
-        pendingDeviceId = nil
+        codeAttempt = nil
     }
 
     // MARK: - Trusted phones
@@ -534,11 +617,7 @@ public final class BounceModel: ObservableObject {
     }
 
     private func connectionClosed(_ connection: UUID) {
-        if let pending = pendingCode, pending.peerID == connection {
-            sessionBox.get()?.cancel(phoneFingerprint: pending.phoneFingerprint)
-            pendingCode = nil
-            pendingDeviceId = nil
-        }
+        if codeAttempt?.peerID == connection { dropCodeAttempt() }
         guard let phoneID = phoneByConnection.removeValue(forKey: connection) else { return }
         // A newer connection from the same phone may already have replaced this one.
         guard connectionByPhone[phoneID] == connection else { return }
@@ -565,6 +644,9 @@ public final class BounceModel: ObservableObject {
         switch message.type {
         case "pair":
             handlePair(message, peer: peer)
+            return
+        case "pair_nonce":
+            handlePairNonce(message, peer: peer)
             return
         case "pair_confirm":
             handlePairConfirm(message, peer: peer)

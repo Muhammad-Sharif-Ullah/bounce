@@ -6,17 +6,25 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 
 /**
- * The pairing-connection messages (protocol v2). An untrusted connection may send only `pair`
- * and `pair_confirm`; anything else (hello, ping) makes the Mac close it.
+ * The pairing-connection messages (protocol v2). An untrusted connection may send only `pair`,
+ * `pair_nonce` and `pair_confirm`; anything else (hello, ping) makes the Mac close it.
+ *
+ * Code mode is commit-then-reveal: `pair` carries SHA-256(Np), the Mac answers `pair_code` with
+ * its nonce Nm, the phone reveals Np in `pair_nonce`, and only then do both show the code.
  */
 object PairingWire {
     /** The Mac drops a connection that sends or receives a longer line. */
     const val MAX_LINE_BYTES = 256 * 1024
     const val REFUSED = "The Mac refused pairing"
+    const val BAD_NONCE = "The Mac sent no valid pairing nonce. Update Bounce on the Mac and try again."
 
     sealed class Reply {
-        /** Code mode: the Mac is showing its code; the phone computes the same one. */
-        object Code : Reply()
+        /** Code mode: the Mac's nonce Nm (16 bytes). The phone reveals Np, then shows the code. */
+        class Code(val macNonce: ByteArray) : Reply() {
+            override fun equals(other: Any?) = other is Code && macNonce.contentEquals(other.macNonce)
+            override fun hashCode() = macNonce.contentHashCode()
+            override fun toString() = "Code(${Pairing.base64url(macNonce)})"
+        }
         /** The Mac's user clicked Pair. Informational: the phone's user must still confirm. */
         object MacConfirmed : Reply()
         data class Paired(val name: String) : Reply()
@@ -26,7 +34,13 @@ object PairingWire {
     fun pairQr(proof: String, device: String, deviceId: String): String =
         pair("qr", device, deviceId).put("proof", proof).toString()
 
-    fun pairCode(device: String, deviceId: String): String = pair("code", device, deviceId).toString()
+    /** Code mode `pair`, committing to [phoneNonce] (Np) without revealing it. */
+    fun pairCode(device: String, deviceId: String, phoneNonce: ByteArray): String =
+        pair("code", device, deviceId).put("commit", Pairing.base64url(Pairing.commitment(phoneNonce))).toString()
+
+    /** Reveals Np; sent once, after `pair_code` and before the code is shown. */
+    fun nonce(phoneNonce: ByteArray): String =
+        JSONObject().put("v", 2).put("type", "pair_nonce").put("nonce", Pairing.base64url(phoneNonce)).toString()
 
     fun confirm(ok: Boolean): String =
         JSONObject().put("v", 2).put("type", "pair_confirm").put("ok", ok).toString()
@@ -35,7 +49,10 @@ object PairingWire {
     fun parse(line: String): Reply? {
         val o = try { JSONObject(line) } catch (_: Exception) { return null }
         return when (o.optString("type")) {
-            "pair_code" -> Reply.Code
+            "pair_code" -> {
+                val nm = Pairing.fromBase64url(o.optString("nonce"))
+                if (nm != null && nm.size == Pairing.NONCE_BYTES) Reply.Code(nm) else Reply.Failed(BAD_NONCE)
+            }
             "pair_confirm" -> if (o.optBoolean("ok", false)) Reply.MacConfirmed else null
             "paired" -> if (o.optBoolean("ok", false)) Reply.Paired(o.optString("name"))
                 else Reply.Failed(o.optString("message").ifBlank { REFUSED })

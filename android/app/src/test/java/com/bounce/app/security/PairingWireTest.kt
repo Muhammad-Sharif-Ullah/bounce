@@ -1,6 +1,7 @@
 package com.bounce.app.security
 
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,15 +20,45 @@ class PairingWireTest {
         assertEquals(6, o.length())
     }
 
-    @Test fun codePairMessageHasNoProof() {
-        val o = JSONObject(PairingWire.pairCode("Pixel 8", "abc123"))
+    @Test fun codePairMessageCarriesCommitNotProof() {
+        val np = ByteArray(16) { 0x03 }
+        val o = JSONObject(PairingWire.pairCode("Pixel 8", "abc123", np))
         assertEquals(2, o.getInt("v"))
         assertEquals("pair", o.getString("type"))
         assertEquals("code", o.getString("mode"))
         assertFalse(o.has("proof"))
+        assertFalse(o.has("nonce"))
+        assertEquals("Y5n22GOwj0ZSs0LC4TULTAHikTMtnYTYS1db9ycol9I", o.getString("commit"))
         assertEquals("Pixel 8", o.getString("device"))
         assertEquals("abc123", o.getString("deviceId"))
-        assertEquals(5, o.length())
+        assertEquals(6, o.length())
+    }
+
+    @Test fun nonceMessage() {
+        val o = JSONObject(PairingWire.nonce(ByteArray(16) { 0x03 }))
+        assertEquals(2, o.getInt("v"))
+        assertEquals("pair_nonce", o.getString("type"))
+        assertEquals("AwMDAwMDAwMDAwMDAwMDAw", o.getString("nonce"))
+        assertEquals(3, o.length())
+    }
+
+    @Test fun parsesPairCodeNonce() {
+        val reply = PairingWire.parse("""{"v":2,"type":"pair_code","nonce":"BAQEBAQEBAQEBAQEBAQEBA"}""")
+        assertEquals(PairingWire.Reply.Code(ByteArray(16) { 0x04 }), reply)
+        assertArrayEquals(ByteArray(16) { 0x04 }, (reply as PairingWire.Reply.Code).macNonce)
+    }
+
+    @Test fun rejectsPairCodeWithoutValidNonce() {
+        for (line in listOf(
+            """{"type":"pair_code"}""",
+            """{"type":"pair_code","nonce":""}""",
+            """{"type":"pair_code","nonce":"BAQEBAQEBAQEBAQEBAQE"}""",          // 15 bytes
+            """{"type":"pair_code","nonce":"BAQEBAQEBAQEBAQEBAQEBAQ"}""",       // 17 bytes
+            """{"type":"pair_code","nonce":"!!not base64!!"}""",
+            """{"type":"pair_code","nonce":42}""",
+        )) {
+            assertEquals(line, PairingWire.Reply.Failed(PairingWire.BAD_NONCE), PairingWire.parse(line))
+        }
     }
 
     @Test fun confirmMessage() {
@@ -40,7 +71,6 @@ class PairingWireTest {
     }
 
     @Test fun parsesReplies() {
-        assertEquals(PairingWire.Reply.Code, PairingWire.parse("""{"type":"pair_code"}"""))
         assertEquals(PairingWire.Reply.MacConfirmed, PairingWire.parse("""{"type":"pair_confirm","ok":true}"""))
         assertEquals(PairingWire.Reply.Paired("Studio"), PairingWire.parse("""{"v":2,"type":"paired","ok":true,"name":"Studio"}"""))
         assertEquals(PairingWire.Reply.Paired(""), PairingWire.parse("""{"type":"paired","ok":true}"""))

@@ -39,7 +39,8 @@ import javax.net.ssl.SSLSocket
  * [EXTRA_MODE] = [MODE_QR] or no extra) or by comparing a 6-digit code ([MODE_CODE]).
  *
  * Each attempt runs on its own background thread and its socket is closed on every exit. The
- * pairing connection may only carry `pair` and `pair_confirm`; it never sends hello or ping.
+ * pairing connection may only carry `pair`, `pair_nonce` and `pair_confirm`; it never sends
+ * hello or ping.
  * Nothing is stored until the Mac answers `paired ok:true`.
  */
 class PairActivity : Activity() {
@@ -216,9 +217,10 @@ class PairActivity : Activity() {
                 a.fail("Pairing failed", "The Mac sent no certificate")
                 return@start
             }
-            a.code = Pairing.code(macFp, Identity.fingerprint())
-            a.converse(socket, macFp, PairingWire.pairCode(Battery.deviceName(), Battery.deviceId(this)),
-                codeMode = true, fallbackName = "",
+            // Commit to a fresh Np now; it is revealed only after the Mac has sent its Nm.
+            val phoneNonce = Pairing.newNonce()
+            a.converse(socket, macFp, PairingWire.pairCode(Battery.deviceName(), Battery.deviceId(this), phoneNonce),
+                codeMode = true, phoneNonce = phoneNonce, fallbackName = "",
                 replyDeadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS,
                 storeHosts = PairingWire.hostsToStore(host))
         }
@@ -257,8 +259,6 @@ class PairActivity : Activity() {
         @Volatile private var confirmed = false
         @Volatile private var connecting: Socket? = null
         @Volatile private var connected: SSLSocket? = null
-        /** Code mode: the code computed from both fingerprints, shown once the Mac sends pair_code. */
-        @Volatile var code: String? = null
 
         fun run(body: (Attempt) -> Unit) {
             Thread({
@@ -321,12 +321,16 @@ class PairActivity : Activity() {
          * Code mode has no cap while the user reads the code (the Mac's 120 s window governs),
          * then [REPLY_TIMEOUT_MS] once both sides confirmed. On success, [storeHosts] become the
          * Mac's lastHosts (never loopback).
+         *
+         * Code mode: [first] commits to [phoneNonce]; on `pair_code` the phone reveals it with
+         * `pair_nonce` and only then shows the code derived from both fingerprints and both nonces.
          */
         fun converse(
             socket: SSLSocket,
             macFp: ByteArray,
             first: String,
             codeMode: Boolean,
+            phoneNonce: ByteArray? = null,
             fallbackName: String,
             replyDeadline: Long,
             storeHosts: List<String>,
@@ -367,8 +371,11 @@ class PairActivity : Activity() {
                 }
                 for (line in lines.feed(buffer, n)) {
                     when (val reply = PairingWire.parse(line)) {
-                        PairingWire.Reply.Code -> if (codeMode && !codeShown) {
-                            val shown = code ?: throw IllegalStateException("No code")
+                        is PairingWire.Reply.Code -> if (codeMode && !codeShown) {
+                            val np = phoneNonce ?: throw IllegalStateException("No phone nonce")
+                            // Reveal Np first: the Mac shows its code only after checking it.
+                            write(out, PairingWire.nonce(np))
+                            val shown = Pairing.code(macFp, Identity.fingerprint(), np, reply.macNonce)
                             codeShown = true
                             deadline = null
                             ui { showCode(this, shown) }

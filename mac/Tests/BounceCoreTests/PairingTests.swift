@@ -3,7 +3,31 @@ import XCTest
 
 final class PairingTests: XCTestCase {
     let mac = Data(0..<32), phone = Data(32..<64), s = Data(repeating: 0x11, count: 16)
-    func testCode() { XCTAssertEqual(Pairing.code(macFingerprint: mac, phoneFingerprint: phone), "268257") }
+    let vMac = Data(repeating: 0x01, count: 32), vPhone = Data(repeating: 0x02, count: 32)
+    let np = Data(repeating: 0x03, count: 16), nm = Data(repeating: 0x04, count: 16)
+
+    /// Shared vector (same constant in Android's PairingTest), computed independently with
+    /// python3 hashlib over "bounce-pair-v2" || 32x01 || 32x02 || 16x03 || 16x04.
+    func testCode() {
+        XCTAssertEqual(Pairing.code(macFingerprint: vMac, phoneFingerprint: vPhone, phoneNonce: np, macNonce: nm), "809176")
+    }
+    func testCodeDependsOnEveryInput() {
+        let base = Pairing.code(macFingerprint: vMac, phoneFingerprint: vPhone, phoneNonce: np, macNonce: nm)
+        func flipped(_ d: Data) -> Data { var c = d; c[c.startIndex] ^= 0x80; return c }
+        XCTAssertNotEqual(Pairing.code(macFingerprint: flipped(vMac), phoneFingerprint: vPhone, phoneNonce: np, macNonce: nm), base)
+        XCTAssertNotEqual(Pairing.code(macFingerprint: vMac, phoneFingerprint: flipped(vPhone), phoneNonce: np, macNonce: nm), base)
+        XCTAssertNotEqual(Pairing.code(macFingerprint: vMac, phoneFingerprint: vPhone, phoneNonce: flipped(np), macNonce: nm), base)
+        XCTAssertNotEqual(Pairing.code(macFingerprint: vMac, phoneFingerprint: vPhone, phoneNonce: np, macNonce: flipped(nm)), base)
+    }
+    /// Shared vector: base64url(SHA-256(16x03)), the same constant on Android.
+    func testCommitment() {
+        XCTAssertEqual(Pairing.base64url(Pairing.commitment(nonce: np)), "Y5n22GOwj0ZSs0LC4TULTAHikTMtnYTYS1db9ycol9I")
+    }
+    func testNonceIsSixteenRandomBytes() {
+        let a = Pairing.newNonce(), b = Pairing.newNonce()
+        XCTAssertEqual(a.count, 16)
+        XCTAssertNotEqual(a, b)
+    }
     func testProof() { XCTAssertEqual(Pairing.hex(Pairing.proof(secret: s, macFingerprint: mac, phoneFingerprint: phone)),
         "9859f4fb7354b7e5ea3de4c7444b43e6a3738389052995c3d7c4bef956d39282") }
     func testPrefix() { XCTAssertEqual(Pairing.hexPrefix(mac), "0001020304050607") }

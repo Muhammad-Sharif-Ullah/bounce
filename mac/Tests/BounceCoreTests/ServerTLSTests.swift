@@ -128,6 +128,13 @@ final class ServerTLSTests: XCTestCase {
         XCTAssertEqual(received.map(\.0.type), ["pair"])
         XCTAssertEqual(received.first?.1.fingerprint, clientFingerprint)
         XCTAssertEqual(received.first?.0.mode, "qr")
+
+        // Code pairing's nonce reveal is a pairing message too.
+        let gotNonce = expectation(description: "pair_nonce delivered")
+        server.onMessage = { m, _ in if m.type == "pair_nonce" { gotNonce.fulfill() } }
+        let c = try tlsClient(identity: clientIdentity)
+        send("{\"v\":2,\"type\":\"pair\",\"mode\":\"code\",\"commit\":\"AA\"}\n{\"v\":2,\"type\":\"pair_nonce\",\"nonce\":\"AA\"}\n", on: c)
+        wait(for: [gotNonce], timeout: 3)
     }
 
     func testTrustedClientDeliversHello() throws {

@@ -47,8 +47,16 @@ public final class PairingSession {
     }
 
     /// The 6-digit code both screens show for this phone.
-    public func code(for phoneFingerprint: Data) -> String {
-        Pairing.code(macFingerprint: macFingerprint, phoneFingerprint: phoneFingerprint)
+    public func code(for phoneFingerprint: Data, phoneNonce: Data, macNonce: Data) -> String {
+        Pairing.code(macFingerprint: macFingerprint, phoneFingerprint: phoneFingerprint,
+                     phoneNonce: phoneNonce, macNonce: macNonce)
+    }
+
+    /// True if `nonce` is `Pairing.nonceLength` bytes and its SHA-256 equals `commit`, compared in
+    /// constant time.
+    public static func revealMatches(nonce: Data, commit: Data) -> Bool {
+        let matches = constantTimeEqual(Pairing.commitment(nonce: nonce), commit)
+        return matches && nonce.count == Pairing.nonceLength
     }
 
     /// Records one side's confirmation. Returns true (once) when both sides have confirmed this

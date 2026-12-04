@@ -133,11 +133,30 @@ instructions (see mockup).
 **Code path (fallback, no camera)**
 1. On the phone: **"Pair with code"** in the app. It finds the Mac by
    discovery or manual IP, connects with TLS accepting the presented Mac cert
-   *for this session only*, and sends `{"type":"pair","mode":"code",…}`.
-2. Both sides compute `code = first 6 decimal digits of SHA-256("bounce-pair"‖macFp‖phoneFp)`
-   and display it. A MITM would substitute certificates and the two codes
-   would differ.
-3. User checks the codes match and taps **Pair** on both. Each side sends
+   *for this session only*, picks 16 fresh random bytes `Np` and sends
+   `{"v":2,"type":"pair","mode":"code","device":…,"deviceId":…,"commit":<base64url(SHA-256(Np))>}`.
+   A missing commit, or one that is not 32 bytes, fails the attempt
+   (`paired ok:false`, "Pairing failed", close).
+2. Mac stores the commit, picks 16 fresh random bytes `Nm` for this attempt
+   and replies `{"v":2,"type":"pair_code","nonce":<base64url(Nm)>}`. It shows
+   no code yet, but the phone already holds the one code slot ("Another phone
+   is pairing" for any other phone).
+3. Phone reveals `{"v":2,"type":"pair_nonce","nonce":<base64url(Np)>}`. The
+   Mac accepts exactly one `pair_nonce` per attempt, only after `pair_code`
+   and only from the pairing phone, and checks in constant time that `Np` is
+   16 bytes and SHA-256(`Np`) equals the commit; anything else fails as above.
+   A phone that gets `pair_code` without a valid 16-byte nonce fails too.
+4. Both sides compute `code` = big-endian UInt32 of the first 4 bytes of
+   SHA-256(UTF-8 `"bounce-pair-v2"` ‖ macFp ‖ phoneFp ‖ Np ‖ Nm), mod 1 000 000,
+   zero-padded to 6 digits, and display it: the phone right after sending
+   `pair_nonce`, the Mac right after checking it. A MITM substitutes
+   certificates on both legs, but it must commit to its `Np` towards the Mac
+   before it learns `Nm`, and it learns the phone's `Np` only after it sent
+   its own `Nm` to the phone, so it cannot grind a certificate until both
+   codes match: they agree by chance with probability 10⁻⁶ per attempt
+   (commitment-based short authentication string, as in Bluetooth numeric
+   comparison).
+5. User checks the codes match and taps **Pair** on both. Each side sends
    `{"type":"pair_confirm","ok":true}`; only when both confirmations arrive
    do both store the other's fingerprint. Cancel / mismatch / timeout →
    nothing stored.

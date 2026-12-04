@@ -1,19 +1,42 @@
 import Foundation
 import CryptoKit
+import Security
 
 public enum Pairing {
     public static func fingerprint(certificateDER: Data) -> Data {
         Data(SHA256.hash(data: certificateDER))
     }
 
-    /// 6-digit confirmation code: BE UInt32 of first 4 bytes of SHA-256("bounce-pair" || mac || phone) mod 1e6.
-    public static func code(macFingerprint: Data, phoneFingerprint: Data) -> String {
-        var input = Data("bounce-pair".utf8)
+    /// Size in bytes of the code-pairing nonces `Np` (phone) and `Nm` (Mac).
+    public static let nonceLength = 16
+
+    /// 6-digit confirmation code: BE UInt32 of the first 4 bytes of
+    /// SHA-256("bounce-pair-v2" || mac || phone || Np || Nm) mod 1e6, zero-padded.
+    ///
+    /// The phone commits to `Np` before it sees `Nm`, and `Nm` is sent only after both TLS
+    /// identities are fixed, so a man in the middle cannot grind a certificate to match codes.
+    public static func code(macFingerprint: Data, phoneFingerprint: Data, phoneNonce: Data, macNonce: Data) -> String {
+        var input = Data("bounce-pair-v2".utf8)
         input.append(macFingerprint)
         input.append(phoneFingerprint)
+        input.append(phoneNonce)
+        input.append(macNonce)
         let d = Array(SHA256.hash(data: input))
         let n = (UInt32(d[0]) << 24) | (UInt32(d[1]) << 16) | (UInt32(d[2]) << 8) | UInt32(d[3])
         return String(format: "%06d", n % 1_000_000)
+    }
+
+    /// The phone's commitment to its nonce: SHA-256(Np).
+    public static func commitment(nonce: Data) -> Data {
+        Data(SHA256.hash(data: nonce))
+    }
+
+    /// `nonceLength` fresh random bytes from the system CSPRNG.
+    public static func newNonce() -> Data {
+        var bytes = Data(count: nonceLength)
+        let rc = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, nonceLength, $0.baseAddress!) }
+        precondition(rc == errSecSuccess, "SecRandomCopyBytes failed: \(rc)")
+        return bytes
     }
 
     public static func proof(secret: Data, macFingerprint: Data, phoneFingerprint: Data) -> Data {

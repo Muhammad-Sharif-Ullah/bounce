@@ -49,8 +49,20 @@ final class PairingSessionTests: XCTestCase {
         XCTAssertFalse(s.isOpen(at: later))
     }
 
+    func testRevealMatchesOnlyTheCommittedSixteenByteNonce() {
+        let np = Data(repeating: 0x03, count: 16)
+        let commit = Pairing.commitment(nonce: np)
+        XCTAssertTrue(PairingSession.revealMatches(nonce: np, commit: commit))
+        XCTAssertFalse(PairingSession.revealMatches(nonce: Data(repeating: 0x04, count: 16), commit: commit))
+        XCTAssertFalse(PairingSession.revealMatches(nonce: np, commit: commit.prefix(31)))
+        let short = Data(repeating: 0x03, count: 15)
+        XCTAssertFalse(PairingSession.revealMatches(nonce: short, commit: Pairing.commitment(nonce: short)))
+    }
+
     func testCodeMatchesVector() {
-        XCTAssertEqual(PairingSession(macFingerprint: macFp).code(for: phoneFp), "268257")
+        let session = PairingSession(macFingerprint: Data(repeating: 0x01, count: 32))
+        XCTAssertEqual(session.code(for: Data(repeating: 0x02, count: 32), phoneNonce: Data(repeating: 0x03, count: 16),
+                                    macNonce: Data(repeating: 0x04, count: 16)), "809176")
     }
 
     func testCodePairingNeedsBothConfirmations() {
