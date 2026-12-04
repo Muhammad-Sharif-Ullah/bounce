@@ -47,6 +47,7 @@ public final class BounceModel: ObservableObject {
     public let port: UInt16
     /// Nil only if the TLS identity could not be loaded; `start()` then reports the error.
     private let server: BounceServer?
+    /// Nil if the identity could not be loaded or discovery is off.
     private let discovery: DiscoveryResponder?
     private let identityError: String?
     /// Connection (`Peer.id`) → phone id, set by `hello`.
@@ -95,7 +96,8 @@ public final class BounceModel: ObservableObject {
         self.init(port: port, identityDirectory: DeviceIdentity.defaultDirectory, trustURL: TrustStore.defaultURL)
     }
 
-    init(port: UInt16, identityDirectory: URL, trustURL: URL) {
+    /// `discovery: false` leaves UDP discovery off (tests, so they never bind the live app's port).
+    init(port: UInt16, identityDirectory: URL, trustURL: URL, discovery: Bool = true) {
         if UserDefaults.standard.object(forKey: Self.soundKey) == nil {
             soundEnabled = true
         } else {
@@ -111,8 +113,9 @@ public final class BounceModel: ObservableObject {
             let box = sessionBox
             server.pairingOpen = { box.isOpen() }
             self.server = server
-            self.discovery = DiscoveryResponder(tcpPort: port,
-                                                fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
+            self.discovery = discovery
+                ? DiscoveryResponder(tcpPort: port, fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
+                : nil
             self.macFingerprint = identity.fingerprint
             self.identityError = nil
         } catch {
@@ -129,13 +132,13 @@ public final class BounceModel: ObservableObject {
         guard !isListening else { return }
         statusText = "Starting…"
         lastError = nil
-        guard let server, let discovery else {
+        guard let server else {
             lastError = identityError
             statusText = "Error"
             return
         }
         server.start()
-        discovery.start()
+        discovery?.start()
     }
 
     public func stop() {
