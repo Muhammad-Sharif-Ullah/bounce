@@ -93,7 +93,7 @@ final class ModelPairingTests: XCTestCase {
         model.ingest(BounceMessage(type: "pair", device: "Evil", deviceId: "d9", mode: "code"), peer: intruder)
         XCTAssertEqual(model.pendingCode?.peerID, peer.id)
 
-        model.confirmCode()
+        model.confirmCode(peerID: pending.peerID, code: pending.code)
         XCTAssertFalse(model.trust.isTrusted(phoneFp))
         // pair_confirm from another connection does not count.
         model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: intruder)
@@ -111,11 +111,41 @@ final class ModelPairingTests: XCTestCase {
         let peer = Peer(host: "h", fingerprint: phoneFp)
         model.ingest(BounceMessage(type: "pair", device: "Pixel", deviceId: "d1", mode: "code"), peer: peer)
         model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: peer)
-        model.rejectCode()
+        let pending = try XCTUnwrap(model.pendingCode)
+        model.rejectCode(peerID: UUID())          // stale/foreign peerID: ignored
+        XCTAssertNotNil(model.pendingCode)
+        model.rejectCode(peerID: pending.peerID)
         XCTAssertNil(model.pendingCode)
-        model.confirmCode()
+        model.confirmCode(peerID: pending.peerID, code: pending.code)
         XCTAssertFalse(model.trust.isTrusted(phoneFp))
         XCTAssertNotNil(model.pairing, "a rejected code leaves the window open for another try")
+    }
+
+    /// The pending slot changes between render and click: the stale confirm must not trust the
+    /// phone that took the slot.
+    func testStaleConfirmDoesNotTrustNewPendingPhone() throws {
+        let model = makeModel()
+        model.openPairing()
+        let phoneA = Peer(host: "a", fingerprint: phoneFp)
+        model.ingest(BounceMessage(type: "pair", device: "Pixel", deviceId: "d1", mode: "code"), peer: phoneA)
+        let rendered = try XCTUnwrap(model.pendingCode)     // what the dialog shows
+
+        // A cancels, the attacker grabs the slot before the user clicks.
+        model.ingest(BounceMessage(type: "pair_confirm", ok: false), peer: phoneA)
+        let attackerFp = Data(64..<96)
+        let attacker = Peer(host: "evil", fingerprint: attackerFp)
+        model.ingest(BounceMessage(type: "pair", device: "Pixel", deviceId: "d1", mode: "code"), peer: attacker)
+        let current = try XCTUnwrap(model.pendingCode)
+        XCTAssertEqual(current.peerID, attacker.id)
+
+        model.confirmCode(peerID: rendered.peerID, code: rendered.code)
+        model.confirmCode(peerID: current.peerID, code: rendered.code)     // right peer, stale code
+        model.confirmCode(peerID: rendered.peerID, code: current.code)     // stale peer, right code
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: attacker)
+        XCTAssertFalse(model.trust.isTrusted(attackerFp))
+        XCTAssertFalse(model.trust.isTrusted(phoneFp))
+        XCTAssertNotNil(model.pairing)
+        XCTAssertEqual(model.pendingCode?.peerID, attacker.id)
     }
 
     func testForgetRemovesTrustAndPhone() throws {

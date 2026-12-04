@@ -216,9 +216,13 @@ public final class BounceModel: ObservableObject {
         endPairing(failure: "Pairing cancelled on the Mac")
     }
 
-    /// The Mac user confirms that the codes match.
-    public func confirmCode() {
-        guard let pending = pendingCode else { return }
+    /// The Mac user confirms that the codes match. `peerID` and `code` are the values the dialog
+    /// rendered; if the pending slot has changed since, nothing happens.
+    public func confirmCode(peerID: UUID, code: String) {
+        guard let pending = pendingCode, pending.peerID == peerID, pending.code == code else {
+            NSLog("Bounce: ignoring code confirmation for a pairing that is no longer pending")
+            return
+        }
         guard let session = sessionBox.get(), session.isOpen() else {
             endPairing(failure: "Pairing timed out")
             return
@@ -231,8 +235,11 @@ public final class BounceModel: ObservableObject {
     }
 
     /// The Mac user says the codes differ (or cancels): nothing is stored, the window stays open.
-    public func rejectCode() {
-        guard let pending = pendingCode else { return }
+    public func rejectCode(peerID: UUID) {
+        guard let pending = pendingCode, pending.peerID == peerID else {
+            NSLog("Bounce: ignoring code rejection for a pairing that is no longer pending")
+            return
+        }
         sessionBox.get()?.cancel(phoneFingerprint: pending.phoneFingerprint)
         pendingCode = nil
         pendingDeviceId = nil
@@ -276,6 +283,8 @@ public final class BounceModel: ObservableObject {
     private func handlePairConfirm(_ message: BounceMessage, peer: Peer) {
         guard let pending = pendingCode, pending.peerID == peer.id,
               pending.phoneFingerprint == peer.fingerprint else {
+            // A repeat after this phone already paired: it has had `paired ok:true`; stay quiet.
+            if trust.isTrusted(peer.fingerprint) { return }
             failPairing(peer, "No code pairing in progress")
             return
         }
@@ -325,11 +334,20 @@ public final class BounceModel: ObservableObject {
         sortPhones()
         NSLog("Bounce: paired %@ (%@)", name, Pairing.hexPrefix(fingerprint))
 
+        // A different phone waiting in the code slot (QR pair won the race) is told why it loses.
+        let loser = pendingCode.flatMap { $0.peerID == peerID ? nil : $0.peerID }
         clearPairingState()
         guard let server else { return }
-        server.send(BounceMessage(type: "paired", name: macName, ok: true), to: peerID) {
-            server.closePairingOnly()
+        let sent = DispatchGroup()
+        if let loser {
+            sent.enter()
+            server.send(BounceMessage(type: "paired", ok: false, message: "Another phone paired"), to: loser) {
+                sent.leave()
+            }
         }
+        sent.enter()
+        server.send(BounceMessage(type: "paired", name: macName, ok: true), to: peerID) { sent.leave() }
+        sent.notify(queue: .main) { server.closePairingOnly() }
     }
 
     /// Ends the session. If a code pairing was pending and `failure` is given, that phone is told
