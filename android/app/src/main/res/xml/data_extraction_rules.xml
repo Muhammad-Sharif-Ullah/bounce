@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ (android:dataExtractionRules). Pairing state stays on this phone, in cloud
+     backups and device-to-device transfers alike: the TLS key in AndroidKeyStore never moves. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="bounce_pairing.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="bounce_pairing.xml" />
+    </device-transfer>
+</data-extraction-rules>

@@ -41,6 +41,9 @@ class BounceService : Service() {
             context.stopService(Intent(context, BounceService::class.java))
         }
 
+        /** The connected Mac's name, null when not connected. */
+        fun connectedMacName(): String? = instance?.client?.connectedMacName()
+
         /**
          * Restarts the client's candidate loop at once with its backoff reset, after a Mac was
          * paired or forgotten. Does nothing if the bridge is not running. Off the main thread,

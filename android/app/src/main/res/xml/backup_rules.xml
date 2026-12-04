@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older (android:fullBackupContent). Pairing state is not backed up: the
+     phone's TLS key stays in AndroidKeyStore and is never restored, so a restored pairing would
+     name Macs that do not know the new key. Everything else is backed up as before. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="bounce_pairing.xml" />
+</full-backup-content>

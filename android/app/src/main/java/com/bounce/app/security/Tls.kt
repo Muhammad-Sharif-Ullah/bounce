@@ -14,6 +14,8 @@ import javax.net.ssl.SSLSocket
 /** Mutual-TLS client sockets to a Mac: the phone presents [Identity], the Mac is pinned. */
 object Tls {
     const val BUFFER_BYTES = 256 * 1024
+    /** Default budget for connect + handshake together; a slow Wi-Fi handshake can take a few seconds. */
+    const val DEFAULT_TIMEOUT_MS = 4000
 
     /** The TCP connect failed (refused, unreachable or timed out): nothing listens at that host. */
     class ConnectFailure(cause: IOException) : IOException(cause.message ?: cause.javaClass.simpleName, cause)
@@ -48,7 +50,7 @@ object Tls {
         port: Int,
         pinned: ByteArray?,
         onLeaf: (ByteArray) -> Unit = {},
-        timeoutMs: Int = 2500,
+        timeoutMs: Int = DEFAULT_TIMEOUT_MS,
         onConnecting: (Socket) -> Unit = {},
     ): SSLSocket {
         val context = SSLContext.getInstance("TLS")

@@ -53,6 +53,10 @@ class BounceClient(
     private val written = java.util.Collections.synchronizedMap(java.util.IdentityHashMap<String, () -> Unit>())
     /** Set by [pump] once the current link proved itself; read by [loop] however pump ended. */
     @Volatile private var linkEstablished = false
+    /** Set during the TLS handshake of the current attempt when the Mac's certificate matched the pin. */
+    @Volatile private var pinMatched = false
+    /** Notices a paired Mac that keeps refusing this phone although its certificate matches. */
+    private val trustLoss = TrustLoss()
     private var thread: Thread? = null
     /** Set by [reconnect]: drop the current link and start a fresh round with the backoff reset. */
     @Volatile private var restart = false
@@ -138,9 +142,12 @@ class BounceClient(
             if (restart) {
                 restart = false
                 backoff = MIN_BACKOFF_MS
+                // A Mac was paired or forgotten: start judging trust afresh.
+                trustLoss.reset()
             }
             val macs = prefs.pairedMacs().all()
             if (macs.isEmpty()) {
+                trustLoss.reset()
                 // Never fall back to an unpaired Mac; wait for pairing with the normal backoff.
                 listener.onStatus(NOT_PAIRED, false, "—", "—")
                 sleepQuietly(MIN_BACKOFF_MS)
@@ -153,8 +160,12 @@ class BounceClient(
                 if (!running || restart) break
                 if (target.host in unreachable) continue
                 linkEstablished = false
+                pinMatched = false
                 try {
-                    listener.onStatus("Connecting to ${target.host}:${target.port}…", false, target.host, target.transport)
+                    // While a Mac is known to refuse this phone, keep saying so instead.
+                    if (trustLoss.status() == null) {
+                        listener.onStatus("Connecting to ${target.host}:${target.port}…", false, target.host, target.transport)
+                    }
                     pump(target)
                 } catch (error: Exception) {
                     if (error is Tls.ConnectFailure) unreachable += target.host
@@ -164,6 +175,10 @@ class BounceClient(
                     }
                 } finally {
                     closeQuietly()
+                }
+                if (running && !restart) {
+                    trustLoss.onAttempt(target.mac.fingerprint, target.mac.name.ifBlank { target.host },
+                        pinMatched, linkEstablished)
                 }
                 // A handshake alone is not success: with TLS 1.3 the Mac can still reject this
                 // phone right after it. Only a link that proved itself counts, however it ended.
@@ -175,7 +190,7 @@ class BounceClient(
             if (reached) {
                 backoff = MIN_BACKOFF_MS
             } else if (running) {
-                listener.onStatus("Searching for Mac…", false, "—", "—")
+                listener.onStatus(trustLoss.status() ?: "Searching for Mac…", false, "—", "—")
                 sleepQuietly(backoff)
                 backoff = minOf(backoff * 2, MAX_BACKOFF_MS)
             }
@@ -192,7 +207,8 @@ class BounceClient(
     private fun pump(target: Target) {
         val pin = fromHex(target.mac.fingerprint) ?: throw IllegalStateException("Bad stored fingerprint")
         val connection = try {
-            Tls.socket(target.host, target.port, pinned = pin, onConnecting = {
+            // onLeaf runs only when the certificate matched the pin.
+            Tls.socket(target.host, target.port, pinned = pin, onLeaf = { pinMatched = true }, onConnecting = {
                 connecting = it
                 if (!running) it.close()
             })

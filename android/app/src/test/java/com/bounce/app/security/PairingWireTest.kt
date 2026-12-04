@@ -94,6 +94,23 @@ class PairingWireTest {
         assertEquals(listOf("192.168.1.5"), PairingWire.hostsToStore("192.168.1.5"))
     }
 
+    @Test fun qrCandidatesNeverIncludeLoopback() {
+        // Any app can listen on the phone's 127.0.0.1:8765 when adb reverse is off, so QR pairing
+        // contacts only the addresses in the QR code.
+        assertEquals(listOf("192.168.1.5", "10.0.0.2"),
+            PairingWire.qrCandidates(listOf("192.168.1.5", "127.0.0.1", "10.0.0.2", "192.168.1.5", "localhost", "::1", "127.0.0.2")))
+        assertEquals(emptyList<String>(), PairingWire.qrCandidates(listOf("127.0.0.1")))
+    }
+
+    @Test fun oldMacHintOnlyBeforePairCodeAfterTlsTrouble() {
+        val hinted = PairingWire.codeFailureDetail("The Mac closed the connection.", oldMacSuspected = true)
+        assertTrue(hinted.startsWith("The Mac closed the connection."))
+        assertTrue(hinted.endsWith(PairingWire.OLD_MAC_HINT))
+        assertEquals(PairingWire.OLD_MAC_HINT, PairingWire.codeFailureDetail("", oldMacSuspected = true))
+        assertEquals("x", PairingWire.codeFailureDetail("x", oldMacSuspected = false))
+        assertEquals("Is Bounce on your Mac updated to 2.0?", PairingWire.OLD_MAC_HINT)
+    }
+
     @Test fun qrHostsStoredAfterUsbPairing() {
         assertEquals(listOf("192.168.1.5", "10.0.0.2"),
             PairingWire.qrHostsToStore("127.0.0.1", listOf("192.168.1.5", "10.0.0.2")))

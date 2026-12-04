@@ -60,12 +60,34 @@ object PairingWire {
         }
     }
 
+    /** Shown with a code-pairing failure that looks like a Mac still running Bounce 1.x. */
+    const val OLD_MAC_HINT = "Is Bounce on your Mac updated to 2.0?"
+
+    /**
+     * The hosts QR pairing contacts, in order: only the QR code's own addresses, never loopback.
+     * When adb reverse is off, any app on the phone can listen on 127.0.0.1:8765 and fire a
+     * `bounce://pair` link carrying its own fingerprint; trying loopback would let it pose as the
+     * Mac. (Code pairing may still try loopback: there the user compares a code.)
+     */
+    fun qrCandidates(uriHosts: List<String>): List<String> =
+        uriHosts.filter { !PairedMacs.isLoopback(it) && !it.startsWith("127.") }.distinct()
+
+    /**
+     * [detail] for a failed code pairing, with [OLD_MAC_HINT] added when [oldMacSuspected]: the
+     * TLS handshake failed or timed out, or the Mac closed or went silent, before any `pair_code`.
+     */
+    fun codeFailureDetail(detail: String, oldMacSuspected: Boolean): String = when {
+        !oldMacSuspected -> detail
+        detail.isEmpty() -> OLD_MAC_HINT
+        else -> "$detail\n\n$OLD_MAC_HINT"
+    }
+
     /** USB loopback is never remembered: it is always tried anyway. */
     fun hostsToStore(host: String): List<String> = if (PairedMacs.isLoopback(host)) emptyList() else listOf(host)
 
     /**
      * After QR pairing: the host that worked (unless loopback) first, then the QR code's other
-     * addresses, so a phone paired over USB still has Wi-Fi addresses to try.
+     * addresses, so the phone has every Wi-Fi address to try later.
      */
     fun qrHostsToStore(used: String, uriHosts: List<String>): List<String> =
         (hostsToStore(used) + uriHosts.filter { !PairedMacs.isLoopback(it) }).distinct()

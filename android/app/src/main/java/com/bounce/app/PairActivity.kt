@@ -56,7 +56,7 @@ class PairActivity : Activity() {
         /** QR pairing, and code pairing once both sides confirmed: how long to wait for `paired`. */
         private const val REPLY_TIMEOUT_MS = 10_000L
         /** Per-host connect + handshake budget (Tls.socket's default). */
-        private const val CONNECT_TIMEOUT_MS = 2500
+        private const val CONNECT_TIMEOUT_MS = Tls.DEFAULT_TIMEOUT_MS
         /** Read timeout used to poll for Cancel and for the user's decision. */
         private const val POLL_MS = 250
     }
@@ -135,9 +135,12 @@ class PairActivity : Activity() {
         start { a ->
             val phoneFp = Identity.fingerprint()
             val proof = Pairing.base64url(Pairing.proof(uri.secret, uri.fingerprint, phoneFp))
-            // USB first (adb reverse), then each address the Mac listed.
-            val hosts = (listOf(USB_HOST) + uri.hosts.filter { !PairedMacs.isLoopback(it) }).distinct()
-            // One deadline for the whole attempt: every connect plus the wait for `paired`.
+            // Only the addresses the Mac listed, never USB loopback: with adb reverse off, any app
+            // on this phone can listen on 127.0.0.1:8765 and open a bounce://pair link carrying
+            // its own fingerprint. (Code pairing still tries loopback; the user compares a code.)
+            val hosts = PairingWire.qrCandidates(uri.hosts)
+            // One deadline for the whole attempt: every connect plus the wait for `paired`. Each
+            // host gets at most CONNECT_TIMEOUT_MS of it, and never more than what is left.
             val deadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS
             for (host in hosts) {
                 if (a.cancelled) return@start
@@ -161,7 +164,8 @@ class PairActivity : Activity() {
                 a.fail("Pairing failed", "The Mac didn't answer in time.")
             } else {
                 a.fail("Pairing failed",
-                    "Couldn't reach $name. Keep Pair a phone open on the Mac and put both on the same network, or connect USB.")
+                    "Couldn't reach $name. Keep Pair a phone open on the Mac and put both on the same network, " +
+                        "or use Pair with code (it also works over USB).")
             }
         }
     }
@@ -208,8 +212,11 @@ class PairActivity : Activity() {
                 a.connect(host, port, pinned = null, onLeaf = { leaf = it })
             } catch (e: Exception) {
                 if (a.cancelled) return@start
-                if (usbFallback) a.fail(NO_MAC, "")
-                else a.fail("Pairing failed", "Couldn't reach the Mac at $host: ${e.message ?: e.javaClass.simpleName}")
+                // TCP worked but TLS did not (closed, timed out, not TLS): maybe a Bounce 1.x Mac.
+                val tlsTrouble = e !is Tls.ConnectFailure
+                if (usbFallback) a.fail(NO_MAC, PairingWire.codeFailureDetail("", tlsTrouble))
+                else a.fail("Pairing failed", PairingWire.codeFailureDetail(
+                    "Couldn't reach the Mac at $host: ${e.message ?: e.javaClass.simpleName}", tlsTrouble))
                 return@start
             }
             val macFp = leaf
@@ -343,6 +350,9 @@ class PairActivity : Activity() {
             write(out, first)
             var deadline: Long? = replyDeadline
             var macConfirmed = false
+            // Code mode: a Mac that closes or goes silent before `pair_code` may be Bounce 1.x.
+            var sawPairCode = false
+            fun early(detail: String) = PairingWire.codeFailureDetail(detail, codeFlow != null && !sawPairCode)
             while (true) {
                 if (cancelled) {
                     if (codeFlow?.codeShown == true) try { write(out, PairingWire.confirm(false)) } catch (_: Exception) {}
@@ -355,7 +365,7 @@ class PairActivity : Activity() {
                 }
                 val limit = deadline
                 if (limit != null && System.currentTimeMillis() > limit) {
-                    fail("Pairing failed", "The Mac didn't answer in time.")
+                    fail("Pairing failed", early("The Mac didn't answer in time."))
                     return
                 }
                 val n = try {
@@ -364,12 +374,13 @@ class PairActivity : Activity() {
                     continue
                 }
                 if (n < 0) {
-                    fail("Pairing failed", "The Mac closed the connection. Open Pair a phone on your Mac and try again.")
+                    fail("Pairing failed", early("The Mac closed the connection. Open Pair a phone on your Mac and try again."))
                     return
                 }
                 for (line in lines.feed(buffer, n)) {
                     when (val reply = PairingWire.parse(line)) {
                         is PairingWire.Reply.Code -> {
+                            sawPairCode = true
                             // Null (ignored) in QR mode and for any pair_code after the first.
                             val reveal = codeFlow?.onPairCode(reply.macNonce)
                             if (reveal != null) {
