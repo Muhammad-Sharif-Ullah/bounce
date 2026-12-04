@@ -25,6 +25,13 @@ at once; the Mac keeps one history.
 - **Untrusted connections** may send only `pair`, `pair_nonce` and
   `pair_confirm`, and only while a pairing window is open. Anything else
   closes them, as does a lifetime over **120 s**.
+- **No pairing window open:** the Mac's TLS certificate check refuses every
+  certificate it has not stored, so an unknown phone cannot even finish the
+  handshake. With TLS 1.3 the client's handshake may still report success,
+  and the phone sees the connection close at once instead. A paired phone the
+  Mac has forgotten sees the same thing; after two such refusals in a row from
+  a Mac whose certificate matched, the phone says "<Mac> no longer recognises
+  this phone — forget it and pair again".
 - base64url is the URL-safe alphabet with no `=` padding. Where it is strict
   (`commit`, `nonce`) the length is fixed (22 characters for a 16-byte nonce,
   43 for a 32-byte commit) and non-canonical encodings are rejected.
@@ -35,8 +42,9 @@ at once; the Mac keeps one history.
    broadcast address.
 2. Mac replies `BOUNCE:8765:<prefix>`, where `<prefix>` is the first 16 hex
    characters of its certificate fingerprint.
-3. Phone connects over TLS to that address on the advertised port and checks
-   the full pinned fingerprint.
+3. Phone connects over TLS to that address on **its own configured port**
+   (8765 unless changed in the app; the port in the reply is ignored) and
+   checks the full pinned fingerprint.
 
 USB skips discovery: `adb reverse tcp:8765 tcp:8765` makes the phone's
 `127.0.0.1:8765` reach the Mac's listener. The Mac sees a loopback peer and
@@ -68,8 +76,14 @@ bounce://pair?v=2&n=<name>&h=<ip1,ip2>&p=8765&fp=<b64url>&s=<b64url>
 
 The phone keeps only private or link-local address literals from `h` (VPN,
 public and loopback addresses and host names are never contacted) and refuses
-the code if none remain. It asks the user "Pair with <name>?" **before**
-connecting. It then connects, checks the certificate against `fp`, and sends
+the code if none remain. QR pairing never tries USB loopback either: with
+`adb reverse` off, any app on the phone can listen on `127.0.0.1:8765` and
+open a `bounce://pair` link carrying its own fingerprint. (Code pairing may
+use loopback, because there the user compares a code.) A Mac with no private
+IPv4 address shows no QR code and points to code pairing instead.
+
+The phone asks the user "Pair with <name>?" **before** connecting. It then
+connects, checks the certificate against `fp`, and sends
 
 ```json
 {"v":2,"type":"pair","mode":"qr","proof":"<b64url>","device":"Google Pixel 9a","deviceId":"9774d56d682e549c"}
@@ -114,6 +128,13 @@ its certificate to fit nonces it has not seen.
 A pairing window allows at most **3 failed code attempts** (an attempt that
 got `pair_code` and ended without success); the third closes the window, so a
 MITM's chance per window is about 3 x 10^-6.
+
+One code pairing runs at a time, from its `pair` on. If another connection
+sends `pair` (code mode) meanwhile, the Mac refuses it **and** aborts the
+attempt in progress (which counts as a failed attempt); both phones get
+`paired ok:false` with "Another device is pairing with this Mac. Don't approve
+any code on the Mac; try again.", and the Mac warns "Two phones tried to pair
+at once — try again".
 
 ### Test vectors (shared by both test suites)
 
@@ -227,9 +248,9 @@ false with a human-readable `message` when the phone refused or failed.
 
 ### ping / pong
 
-Either side may send `{"v":2,"type":"ping","ts":...}`. The receiver answers
-`{"v":2,"type":"pong","ts":...}`. The phone pings every 15 s to detect dead
-links.
+Only the phone sends `{"v":2,"type":"ping","ts":...}`: right after `hello`,
+then every 15 s to detect dead links. The Mac answers each with
+`{"v":2,"type":"pong","ts":...}` and never pings.
 
 ## Files
 
@@ -268,7 +289,11 @@ Phone → Mac (push):
 ```
 
 then `size` bytes; the Mac answers `{"v":2,"type":"file_done","ok":true}` once
-the file is saved. The Mac cancels a push by closing the connection.
+the file is saved. The Mac cancels a push by closing the file connection;
+then, if the transfer really ended cancelled (it had not finished first), it
+sends `{"v":2,"type":"file_cancel","id":...,"index":...}` on the control
+connection so the phone can tell a cancel from a network failure. A fetch the
+Mac cancels is reported the same way.
 
 Mac → phone (fetch):
 

@@ -122,9 +122,12 @@ instructions (see mockup).
    Some camera apps (e.g. Google Lens) show such links as text instead of
    opening the app; on those phones the code path is the way to pair
    (owner accepted this fallback).
-3. Phone connects to one of the hosts (or USB loopback if available), pinning
+3. Phone connects to one of the hosts, pinning
    `fp` from the QR, presenting its own cert, and sends
    `{"v":2,"type":"pair","mode":"qr","proof":<HMAC-SHA256(S, macFp‖phoneFp)>,"device":…,"deviceId":…}`.
+   It never tries USB loopback in QR mode: with `adb reverse` off any app on
+   the phone can listen on `127.0.0.1:8765` and fire a `bounce://pair` link with
+   its own `fp` (code mode still may, since the user compares a code).
 4. Mac verifies the proof against the open session's `S`, stores the phone,
    replies `{"type":"paired","ok":true,"name":<mac name>}`. Phone stores the
    Mac. No user confirmation needed: possession of the on-screen secret is the
@@ -140,8 +143,11 @@ instructions (see mockup).
    close).
 2. Mac stores the commit, picks 16 fresh random bytes `Nm` for this attempt
    and replies `{"v":2,"type":"pair_code","nonce":<base64url(Nm)>}`. It shows
-   no code yet, but the phone already holds the one code slot ("Another phone
-   is pairing" for any other phone).
+   no code yet, but the phone already holds the one code slot. Another phone's
+   `pair` meanwhile is refused *and* aborts the holder's attempt (it counts
+   toward the cap below); both phones are told "Another device is pairing
+   with this Mac. Don't approve any code on the Mac; try again." and the Mac
+   warns "Two phones tried to pair at once — try again".
 3. Phone reveals `{"v":2,"type":"pair_nonce","nonce":<base64url(Np)>}`. The
    Mac accepts exactly one `pair_nonce` per attempt, only after `pair_code`
    and only from the pairing phone, and checks in constant time that `Np` is

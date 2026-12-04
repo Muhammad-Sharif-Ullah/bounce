@@ -30,7 +30,8 @@ make clean
 - Missed-call simulation: `python3 scripts/simulate_call.py --no-answer`.
 - Emulator events: `adb emu gsm call <num>` / `adb emu gsm cancel <num>`; notifications via `adb shell "cmd notification post -t 'Alice' test 'Hello'"`.
 - Mac-only build: `swift build --package-path mac`.
-- There are no automated test suites; verify with `make simulate` against a running listener or with a real device/emulator.
+- Tests: `swift test --package-path mac` (includes the simulator end-to-end tests, `SimulatorEndToEndTests` / `SimulatorFileTransferTests`, which pair and send through a real mutual-TLS listener on a free loopback port, driving `scripts/simulate_call.py`) and `cd android && ./gradlew testDebugUnitTest` (JVM tests, including file transfer against a fake Mac). Beyond that, verify with `make simulate` against a running listener or with a real device/emulator.
+- The listener only accepts paired phones: the first time, run `make simulate-pair` while **Pair a phone** is open on the Mac, then `make simulate` works.
 - Android SDK path: `android/local.properties` (`sdk.dir=`) or `ANDROID_HOME`.
 
 ## Architecture
