@@ -27,10 +27,12 @@ final class PairingWindowController {
         panel.orderFrontRegardless()
 
         // The session ends on expiry, when a phone pairs or on stop: the window goes with it.
+        // Delivery is async, so check the model again: a new session may have opened meanwhile.
         pairingWatch = model.$pairing
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] session in
-                if session == nil { self?.hide() }
+            .sink { [weak self] _ in
+                guard let self, self.model?.pairing == nil else { return }
+                self.hide()
             }
     }
 
@@ -82,14 +84,71 @@ final class PairingWindowController {
 // MARK: - QR code
 
 enum QRCode {
-    /// The QR code for `text` at one pixel per module (correction level M). Draw it with
-    /// `.interpolation(.none)` so the modules stay sharp when scaled.
-    static func image(for text: String) -> CGImage? {
+    /// Quiet zone around the symbol, in modules (the QR spec asks for 4).
+    static let quietZone = 4
+
+    /// The QR code for `text` (correction level M), black on white with a 4-module quiet zone,
+    /// at a whole number of pixels per module so no module is smoothed or uneven. The image is
+    /// at most `maxPoints` wide at `scale` pixels per point; show it at `scale` without resizing.
+    static func image(for text: String, maxPoints: CGFloat, scale: CGFloat) -> CGImage? {
+        guard let modules = modules(for: text) else { return nil }
+        let count = modules.count
+        let total = count + 2 * quietZone
+        let pixelsPerModule = max(1, Int((maxPoints * scale).rounded(.down)) / total)
+        let side = total * pixelsPerModule
+        guard let context = CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .none
+        context.setShouldAntialias(false)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+        context.setFillColor(gray: 0, alpha: 1)
+        for (row, line) in modules.enumerated() {
+            for (column, dark) in line.enumerated() where dark {
+                // CGContext's origin is bottom-left; row 0 is the top of the symbol.
+                context.fill(CGRect(
+                    x: (quietZone + column) * pixelsPerModule,
+                    y: side - (quietZone + row + 1) * pixelsPerModule,
+                    width: pixelsPerModule, height: pixelsPerModule
+                ))
+            }
+        }
+        return context.makeImage()
+    }
+
+    /// The symbol's modules (true = dark), top row first, without any quiet zone.
+    static func modules(for text: String) -> [[Bool]]? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"
-        guard let output = filter.outputImage else { return nil }
-        return CIContext().createCGImage(output, from: output.extent)
+        guard let output = filter.outputImage,
+              let cg = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        // Read the generator's 1-pixel-per-module image, which carries its own white margin.
+        let width = cg.width, height = cg.height
+        var pixels = [UInt8](repeating: 255, count: width * height)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.interpolationQuality = .none
+            context.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard drawn else { return nil }
+        // Trim the margin: the finder patterns put dark modules on every edge of the symbol.
+        var minX = width, minY = height, maxX = -1, maxY = -1
+        for y in 0..<height {
+            for x in 0..<width where pixels[y * width + x] < 128 {
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+        return (minY...maxY).map { y in (minX...maxX).map { x in pixels[y * width + x] < 128 } }
     }
 }
 
@@ -123,6 +182,8 @@ struct PendingPairing: Equatable {
 }
 
 struct PairingCard: View {
+    @Environment(\.displayScale) private var displayScale
+
     let macName: String
     let url: String?
     let expiresAt: Date
@@ -195,19 +256,18 @@ struct PairingCard: View {
     private var qrBody: some View {
         VStack(spacing: 12) {
             Group {
-                if let url, let qr = QRCode.image(for: url) {
-                    Image(decorative: qr, scale: 1)
+                // Shown at its own size (whole pixels per module), never resized.
+                if let url, let qr = QRCode.image(for: url, maxPoints: 220, scale: displayScale) {
+                    Image(decorative: qr, scale: displayScale)
                         .interpolation(.none)
-                        .resizable()
-                        .aspectRatio(1, contentMode: .fit)
                 } else {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 204, height: 204)
-            .padding(12)
+            .frame(width: 220, height: 220)
+            .padding(4)
             .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             VStack(spacing: 4) {
