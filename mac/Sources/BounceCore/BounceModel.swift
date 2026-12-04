@@ -1,6 +1,17 @@
 import Foundation
 import Combine
 
+/// The current pairing session behind a lock, so the server queue can ask whether pairing is open
+/// while the main thread replaces or clears it.
+private final class SessionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var session: PairingSession?
+
+    func get() -> PairingSession? { lock.lock(); defer { lock.unlock() }; return session }
+    func set(_ s: PairingSession?) { lock.lock(); session = s; lock.unlock() }
+    func isOpen() -> Bool { get()?.isOpen() ?? false }
+}
+
 /// Observable state shared by the menu bar app and (optionally) other UIs.
 public final class BounceModel: ObservableObject {
     @Published public private(set) var isListening = false
@@ -18,6 +29,10 @@ public final class BounceModel: ObservableObject {
     @Published public var soundEnabled: Bool {
         didSet { UserDefaults.standard.set(soundEnabled, forKey: Self.soundKey) }
     }
+    /// The open pairing window, if any. Ends on expiry, on `closePairing()` or when a phone pairs.
+    @Published public private(set) var pairing: PairingSession?
+    /// A phone pairing by code: the code to show on the Mac until both sides confirm.
+    @Published public private(set) var pendingCode: (peerID: UUID, phoneFingerprint: Data, code: String, name: String)?
 
     /// Fired exactly once when a call starts ringing.
     public var onRinging: ((CallRecord) -> Void)?
@@ -44,28 +59,50 @@ public final class BounceModel: ObservableObject {
     private var lastNotificationAt: Date = .distantPast
     private var statusClearWork: DispatchWorkItem?
 
-    public init(port: UInt16 = 8765) {
+    /// Paired phones, shared with the CLI and the server's TLS verify block.
+    let trust: TrustStore
+    /// The Mac's certificate fingerprint; nil if the identity could not be loaded.
+    private let macFingerprint: Data?
+    /// The current session, readable from the server queue (`pairingOpen`).
+    private let sessionBox = SessionBox()
+    private var expiryWork: DispatchWorkItem?
+    /// The `deviceId` sent with the pending code `pair` message.
+    private var pendingDeviceId: String?
+    /// Phone id → certificate fingerprint of its newest trusted connection.
+    private var fingerprintByPhone: [String: Data] = [:]
+
+    public convenience init(port: UInt16 = 8765) {
+        // Shared identity and trust store in ~/Library/Application Support/Bounce/.
+        self.init(port: port, identityDirectory: DeviceIdentity.defaultDirectory, trustURL: TrustStore.defaultURL)
+    }
+
+    init(port: UInt16, identityDirectory: URL, trustURL: URL) {
         if UserDefaults.standard.object(forKey: Self.soundKey) == nil {
             soundEnabled = true
         } else {
             soundEnabled = UserDefaults.standard.bool(forKey: Self.soundKey)
         }
         self.port = port
-        // Shared identity and trust store in ~/Library/Application Support/Bounce/.
-        // Pairing is wired up in the model later; until then no new phone can pair.
+        self.trust = TrustStore(fileURL: trustURL)
         do {
-            let identity = try DeviceIdentity.loadOrCreate(commonName: Host.current().localizedName ?? "Mac")
-            let server = BounceServer(port: port, identity: identity, trust: TrustStore())
-            server.pairingOpen = { false }
+            let identity = try DeviceIdentity.loadOrCreate(directory: identityDirectory,
+                                                           commonName: Host.current().localizedName ?? "Mac")
+            let server = BounceServer(port: port, identity: identity, trust: trust)
+            // Set once, before start(); the server queue reads it, the box keeps it thread-safe.
+            let box = sessionBox
+            server.pairingOpen = { box.isOpen() }
             self.server = server
             self.discovery = DiscoveryResponder(tcpPort: port,
                                                 fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
+            self.macFingerprint = identity.fingerprint
             self.identityError = nil
         } catch {
             self.server = nil
             self.discovery = nil
+            self.macFingerprint = nil
             self.identityError = "Cannot load TLS identity: \(error)"
         }
+        loadTrustedPhones()
         wireServer()
     }
 
@@ -83,6 +120,7 @@ public final class BounceModel: ObservableObject {
     }
 
     public func stop() {
+        endPairing(failure: nil)
         server?.stop()
         discovery?.stop()
         isListening = false
@@ -94,9 +132,265 @@ public final class BounceModel: ObservableObject {
         statusText = "Stopped"
     }
 
-    /// Forgets phones that are no longer connected.
+    /// Drops offline phones that are not paired (paired ones stay listed until `forget`).
     public func forgetDisconnectedPhones() {
-        phones.removeAll { !$0.isConnected }
+        let paired = pairedPhoneIDs
+        phones.removeAll { !$0.isConnected && !paired.contains($0.id) }
+    }
+
+    /// Unpairs a phone: removes its trust, closes its connections and drops it from `phones`.
+    public func forget(_ phoneID: String) {
+        var fingerprints = trust.phones
+            .filter { Self.phoneID(deviceId: $0.deviceId, name: $0.name) == phoneID }
+            .compactMap { Self.data(hex: $0.fingerprint) }
+        if let fp = fingerprintByPhone.removeValue(forKey: phoneID), !fingerprints.contains(fp) {
+            fingerprints.append(fp)
+        }
+        for fp in fingerprints {
+            trust.remove(fingerprint: Pairing.hex(fp))
+            server?.closeAll(fingerprint: fp)
+        }
+        phones.removeAll { $0.id == phoneID }
+        connectionByPhone[phoneID] = nil
+        phoneByConnection = phoneByConnection.filter { $0.value != phoneID }
+        let dropped = activeCalls.filter { $0.phoneID == phoneID }
+        activeCalls.removeAll { $0.phoneID == phoneID }
+        dropped.forEach { onCallChanged?($0) }
+    }
+
+    // MARK: - Pairing
+
+    /// This Mac's name, as shown to phones.
+    public var macName: String { Host.current().localizedName ?? "Mac" }
+
+    /// IPv4 addresses of interfaces that are up, excluding loopback and link-local.
+    public var lanAddresses: [String] {
+        var result: [String] = []
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return [] }
+        defer { freeifaddrs(list) }
+        for pointer in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = pointer.pointee
+            let flags = Int32(ifa.ifa_flags)
+            guard let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+                  flags & IFF_UP != 0, flags & IFF_RUNNING != 0, flags & IFF_LOOPBACK == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            if !ip.hasPrefix("169.254."), !result.contains(ip) { result.append(ip) }
+        }
+        return result
+    }
+
+    /// The `bounce://pair?…` URL for the QR code while pairing is open.
+    public var pairingURL: String? {
+        guard let pairing else { return nil }
+        return PairingURL(name: macName, hosts: lanAddresses, port: port,
+                          fingerprint: pairing.macFingerprint, secret: pairing.secret).string
+    }
+
+    /// Opens a 120 s pairing window, replacing any older one.
+    public func openPairing() {
+        openPairing(duration: 120)
+    }
+
+    func openPairing(duration: TimeInterval) {
+        guard let macFingerprint else {
+            lastError = identityError
+            return
+        }
+        if pairing != nil { endPairing(failure: "Pairing restarted on the Mac") }
+        let session = PairingSession(macFingerprint: macFingerprint, duration: duration)
+        sessionBox.set(session)
+        pairing = session
+        let work = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session, self.pairing === session else { return }
+            self.endPairing(failure: "Pairing timed out")
+        }
+        expiryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    public func closePairing() {
+        endPairing(failure: "Pairing cancelled on the Mac")
+    }
+
+    /// The Mac user confirms that the codes match.
+    public func confirmCode() {
+        guard let pending = pendingCode else { return }
+        guard let session = sessionBox.get(), session.isOpen() else {
+            endPairing(failure: "Pairing timed out")
+            return
+        }
+        server?.send(BounceMessage(type: "pair_confirm", ok: true), to: pending.peerID)
+        if session.confirm(phoneFingerprint: pending.phoneFingerprint, side: .mac) {
+            completePairing(peerID: pending.peerID, fingerprint: pending.phoneFingerprint,
+                            name: pending.name, deviceId: pendingDeviceId)
+        }
+    }
+
+    /// The Mac user says the codes differ (or cancels): nothing is stored, the window stays open.
+    public func rejectCode() {
+        guard let pending = pendingCode else { return }
+        sessionBox.get()?.cancel(phoneFingerprint: pending.phoneFingerprint)
+        pendingCode = nil
+        pendingDeviceId = nil
+        server?.send(BounceMessage(type: "pair_confirm", ok: false), to: pending.peerID)
+        server?.send(BounceMessage(type: "paired", ok: false, message: "Code rejected on the Mac"),
+                     toAndClose: pending.peerID)
+    }
+
+    /// For tests: what the server's `pairingOpen` closure currently answers.
+    func isPairingOpenForServer() -> Bool { sessionBox.isOpen() }
+
+    private func handlePair(_ message: BounceMessage, peer: Peer) {
+        guard let session = sessionBox.get(), session.isOpen() else {
+            failPairing(peer, "Pairing is not open on this Mac")
+            return
+        }
+        let name = message.device.flatMap { $0.isEmpty ? nil : $0 } ?? "Android device"
+        switch message.mode {
+        case "qr":
+            guard let proof = message.proof.flatMap(Pairing.fromBase64url),
+                  session.acceptQR(proof: proof, phoneFingerprint: peer.fingerprint) else {
+                failPairing(peer, "Pairing failed: the QR code is invalid or expired")
+                return
+            }
+            completePairing(peerID: peer.id, fingerprint: peer.fingerprint, name: name, deviceId: message.deviceId)
+        case "code":
+            if let pending = pendingCode, pending.peerID != peer.id {
+                failPairing(peer, "Another phone is pairing with this Mac")
+                return
+            }
+            session.cancel(phoneFingerprint: peer.fingerprint)
+            pendingCode = (peerID: peer.id, phoneFingerprint: peer.fingerprint,
+                           code: session.code(for: peer.fingerprint), name: name)
+            pendingDeviceId = message.deviceId
+            server?.send(BounceMessage(type: "pair_code"), to: peer.id)
+        default:
+            failPairing(peer, "Unknown pairing mode")
+        }
+    }
+
+    private func handlePairConfirm(_ message: BounceMessage, peer: Peer) {
+        guard let pending = pendingCode, pending.peerID == peer.id,
+              pending.phoneFingerprint == peer.fingerprint else {
+            failPairing(peer, "No code pairing in progress")
+            return
+        }
+        guard let session = sessionBox.get(), session.isOpen() else {
+            endPairing(failure: "Pairing timed out")
+            return
+        }
+        guard message.ok == true else {
+            session.cancel(phoneFingerprint: peer.fingerprint)
+            pendingCode = nil
+            pendingDeviceId = nil
+            failPairing(peer, "Pairing cancelled on the phone")
+            return
+        }
+        if session.confirm(phoneFingerprint: peer.fingerprint, side: .phone) {
+            completePairing(peerID: peer.id, fingerprint: peer.fingerprint, name: pending.name, deviceId: pendingDeviceId)
+        }
+    }
+
+    private func failPairing(_ peer: Peer, _ reason: String) {
+        NSLog("Bounce: pairing with %@ failed: %@", Pairing.hexPrefix(peer.fingerprint), reason)
+        server?.send(BounceMessage(type: "paired", ok: false, message: reason), toAndClose: peer.id)
+    }
+
+    /// Stores the phone, ends the session, replies `paired ok` and then closes every pairing-only
+    /// connection (including this one: the phone reconnects and is trusted on the new connection).
+    private func completePairing(peerID: UUID, fingerprint: Data, name: String, deviceId: String?) {
+        let deviceId = deviceId.flatMap { $0.isEmpty ? nil : $0 }
+        let entry = TrustedPhone(fingerprint: Pairing.hex(fingerprint), name: name, deviceId: deviceId, pairedAt: Date())
+        let replaced = trust.add(entry)
+        let phoneID = Self.phoneID(deviceId: deviceId, name: name)
+        if let replaced, replaced.fingerprint.lowercased() != entry.fingerprint,
+           let old = Self.data(hex: replaced.fingerprint) {
+            server?.closeAll(fingerprint: old)   // the reinstalled phone's old identity
+        }
+        if let replaced {
+            let oldID = Self.phoneID(deviceId: replaced.deviceId, name: replaced.name)
+            if oldID != phoneID { phones.removeAll { $0.id == oldID && !$0.isConnected } }
+        }
+        if let index = phones.firstIndex(where: { $0.id == phoneID }) {
+            phones[index].name = name   // same Phone.id keeps its history and colour
+        } else {
+            phones.append(Phone(id: phoneID, name: name, android: "?", transport: "",
+                                isConnected: false, connectedAt: .distantPast, colorIndex: nextColorIndex))
+            nextColorIndex += 1
+        }
+        sortPhones()
+        NSLog("Bounce: paired %@ (%@)", name, Pairing.hexPrefix(fingerprint))
+
+        clearPairingState()
+        guard let server else { return }
+        server.send(BounceMessage(type: "paired", name: macName, ok: true), to: peerID) {
+            server.closePairingOnly()
+        }
+    }
+
+    /// Ends the session. If a code pairing was pending and `failure` is given, that phone is told
+    /// first; then every pairing-only connection is closed.
+    private func endPairing(failure: String?) {
+        let pending = pendingCode
+        clearPairingState()
+        guard let server else { return }
+        if let failure, let pending {
+            server.send(BounceMessage(type: "paired", ok: false, message: failure), to: pending.peerID) {
+                server.closePairingOnly()
+            }
+        } else {
+            server.closePairingOnly()
+        }
+    }
+
+    private func clearPairingState() {
+        expiryWork?.cancel()
+        expiryWork = nil
+        sessionBox.set(nil)
+        if pairing != nil { pairing = nil }
+        if pendingCode != nil { pendingCode = nil }
+        pendingDeviceId = nil
+    }
+
+    // MARK: - Trusted phones
+
+    /// Paired phones appear in `phones` even while offline.
+    private func loadTrustedPhones() {
+        for entry in trust.phones {
+            let id = Self.phoneID(deviceId: entry.deviceId, name: entry.name)
+            guard !phones.contains(where: { $0.id == id }) else { continue }
+            phones.append(Phone(id: id, name: entry.name, android: "?", transport: "",
+                                isConnected: false, connectedAt: .distantPast, colorIndex: nextColorIndex))
+            nextColorIndex += 1
+        }
+    }
+
+    private var pairedPhoneIDs: Set<String> {
+        var ids = Set(trust.phones.map { Self.phoneID(deviceId: $0.deviceId, name: $0.name) })
+        for (id, fp) in fingerprintByPhone where trust.isTrusted(fp) { ids.insert(id) }
+        return ids
+    }
+
+    /// `Phone.id`: the phone's `deviceId`; older phone apps send none, so fall back to the name.
+    static func phoneID(deviceId: String?, name: String) -> String {
+        deviceId.flatMap { $0.isEmpty ? nil : $0 } ?? "name:\(name)"
+    }
+
+    static func data(hex: String) -> Data? {
+        let chars = Array(hex.utf8)
+        guard chars.count % 2 == 0 else { return nil }
+        var out = Data(capacity: chars.count / 2)
+        var i = 0
+        while i < chars.count {
+            guard let byte = UInt8(String(decoding: chars[i..<i + 2], as: UTF8.self), radix: 16) else { return nil }
+            out.append(byte)
+            i += 2
+        }
+        return out
     }
 
     public func clearHistory() {
@@ -231,6 +525,11 @@ public final class BounceModel: ObservableObject {
     }
 
     private func connectionClosed(_ connection: UUID) {
+        if let pending = pendingCode, pending.peerID == connection {
+            sessionBox.get()?.cancel(phoneFingerprint: pending.phoneFingerprint)
+            pendingCode = nil
+            pendingDeviceId = nil
+        }
         guard let phoneID = phoneByConnection.removeValue(forKey: connection) else { return }
         // A newer connection from the same phone may already have replaced this one.
         guard connectionByPhone[phoneID] == connection else { return }
@@ -253,7 +552,19 @@ public final class BounceModel: ObservableObject {
 
     // MARK: - Protocol handling
 
-    private func ingest(_ message: BounceMessage, peer: Peer) {
+    func ingest(_ message: BounceMessage, peer: Peer) {
+        switch message.type {
+        case "pair":
+            handlePair(message, peer: peer)
+            return
+        case "pair_confirm":
+            handlePairConfirm(message, peer: peer)
+            return
+        default:
+            // The server only admits these from trusted connections; this also drops lines that
+            // were already queued when the phone was forgotten.
+            guard trust.isTrusted(peer.fingerprint) else { return }
+        }
         switch message.type {
         case "hello":
             registerPhone(message, peer: peer)
@@ -279,8 +590,11 @@ public final class BounceModel: ObservableObject {
 
     private func registerPhone(_ message: BounceMessage, peer: Peer) {
         let name = message.device ?? "Android device"
-        // Older phone apps send no deviceId: fall back to the model name.
-        let phoneID = message.deviceId.flatMap { $0.isEmpty ? nil : $0 } ?? "name:\(name)"
+        // The deviceId stored at pairing wins over the one claimed in hello, so a paired phone
+        // cannot pose as another. Older phone apps send no deviceId: fall back to the model name.
+        let pairedId = trust.entry(for: peer.fingerprint)?.deviceId.flatMap { $0.isEmpty ? nil : $0 }
+        let phoneID = Self.phoneID(deviceId: pairedId ?? message.deviceId, name: name)
+        fingerprintByPhone[phoneID] = peer.fingerprint
         phoneByConnection[peer.id] = phoneID
         connectionByPhone[phoneID] = peer.id
         let transport = message.transport ?? peer.transport

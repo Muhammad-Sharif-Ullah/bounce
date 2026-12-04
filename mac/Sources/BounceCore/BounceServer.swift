@@ -131,6 +131,26 @@ public final class BounceServer {
         }
     }
 
+    /// Sends to one connection, then runs `completion` on the main queue once the stack has taken
+    /// the bytes (or at once if the connection is gone). Used to close only after a final reply.
+    public func send(_ message: BounceMessage, to peerID: UUID, then completion: @escaping () -> Void) {
+        let data = message.encodedLine()
+        queue.async { [weak self] in
+            guard let connection = self?.clients[peerID]?.connection else {
+                DispatchQueue.main.async(execute: completion)
+                return
+            }
+            connection.send(content: data, completion: .contentProcessed { _ in
+                DispatchQueue.main.async(execute: completion)
+            })
+        }
+    }
+
+    /// Sends a final message, then closes that connection.
+    public func send(_ message: BounceMessage, toAndClose peerID: UUID) {
+        send(message, to: peerID) { [weak self] in self?.close(peerID: peerID) }
+    }
+
     public func close(peerID: UUID) {
         queue.async { [weak self] in
             guard let self, let client = self.clients[peerID] else { return }

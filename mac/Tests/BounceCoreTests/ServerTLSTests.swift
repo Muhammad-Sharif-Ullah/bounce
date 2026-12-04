@@ -309,11 +309,45 @@ final class ServerTLSTests: XCTestCase {
         wait(for: [gotBattery], timeout: 3)
     }
 
+    /// The final `paired` reply reaches the phone before the server closes the connection.
+    func testSendAndCloseDeliversFinalLine() throws {
+        server.pairingOpen = { true }
+        server.onMessage = { [weak server] m, peer in
+            if m.type == "pair" {
+                server?.send(BounceMessage(type: "paired", ok: false, message: "nope"), toAndClose: peer.id)
+            }
+        }
+        startServer()
+        let c = try tlsClient(identity: clientIdentity)
+        let gotReply = expectation(description: "paired line")
+        let closed = expectation(description: "closed after reply")
+        let buffer = Buffer()
+        func read() {
+            c.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, done, error in
+                if let data { buffer.append(data) }
+                if buffer.text.contains("\"type\":\"paired\"") { gotReply.fulfill(); buffer.clear() }
+                if done || error != nil { closed.fulfill() } else { read() }
+            }
+        }
+        read()
+        send("{\"v\":2,\"type\":\"pair\",\"mode\":\"qr\",\"proof\":\"AA\"}\n", on: c)
+        wait(for: [gotReply, closed], timeout: 3, enforceOrder: true)
+    }
+
     func testDiscoveryReplyCarriesFingerprintPrefix() {
         let fp = Data((0..<32).map { UInt8($0) })
         XCTAssertEqual(DiscoveryResponder.reply(tcpPort: 8765, fingerprintPrefix: Pairing.hexPrefix(fp)),
                        "BOUNCE:8765:0001020304050607")
     }
+}
+
+/// Bytes received by a test client, readable from any thread.
+private final class Buffer {
+    private let lock = NSLock()
+    private var data = Data()
+    func append(_ d: Data) { lock.lock(); data.append(d); lock.unlock() }
+    func clear() { lock.lock(); data = Data(); lock.unlock() }
+    var text: String { lock.lock(); defer { lock.unlock() }; return String(decoding: data, as: UTF8.self) }
 }
 
 /// Runs its closure at most once, from any thread.

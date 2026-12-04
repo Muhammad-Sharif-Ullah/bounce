@@ -74,8 +74,9 @@ do {
     FileHandle.standardError.write(Data("error: cannot load TLS identity: \(error)\n".utf8))
     exit(1)
 }
-let server = BounceServer(port: options.port, identity: identity, trust: TrustStore())
-server.pairingOpen = { false }
+// `pairingOpen` keeps its default `{ false }`: only paired phones get past the TLS handshake.
+let trust = TrustStore()
+let server = BounceServer(port: options.port, identity: identity, trust: trust)
 let discovery = DiscoveryResponder(tcpPort: options.port, fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
 
 server.onListening = { port in
@@ -147,6 +148,29 @@ server.onMessage = { message, peer in
     }
     fflush(stdout)
 }
+
+// Phones are paired in the menu app; pick up its changes every 5 s.
+let trustQueue = DispatchQueue(label: "com.bounce.trust-reload")
+var lastPairedCount: Int?
+func reportTrust() {
+    let count = trust.phones.count
+    defer { lastPairedCount = count }
+    guard count != lastPairedCount else { return }
+    if count == 0 {
+        print(paint("No paired phones — pair in the Bounce menu app", "33"))
+    } else if lastPairedCount != nil {
+        print("\(count) paired phone\(count == 1 ? "" : "s")")
+    }
+    fflush(stdout)
+}
+reportTrust()
+let trustTimer = DispatchSource.makeTimerSource(queue: trustQueue)
+trustTimer.schedule(deadline: .now() + 5, repeating: 5)
+trustTimer.setEventHandler {
+    trust.reload()
+    reportTrust()
+}
+trustTimer.resume()
 
 server.start()
 discovery.start()
