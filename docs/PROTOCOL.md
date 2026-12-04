@@ -33,7 +33,7 @@ seconds, optional).
 ### call (phone → Mac)
 
 ```json
-{"v":1,"type":"call","state":"ringing","number":"+15550109999","ts":1796288690.5}
+{"v":1,"type":"call","state":"ringing","number":"+15550109999","name":"Alice Cooper","photo":"iVBORw0KGgo…","ts":1796288690.5}
 {"v":1,"type":"call","state":"answered","number":"+15550109999","ts":1796288693.5}
 {"v":1,"type":"call","state":"ended","number":"+15550109999","ts":1796288697.5,"durationSec":4}
 {"v":1,"type":"call","state":"missed","number":"+15550109999","ts":1796288690.5}
@@ -46,17 +46,24 @@ seconds, optional).
 
 `number` may be empty when the carrier or OS withholds it.
 
+Optional `name` and `photo` fields carry the contact name and a small
+base64 PNG contact photo. The phone includes them only when the user has
+granted `READ_CONTACTS` and a matching contact exists. The Mac falls back
+to the phone number and a generic avatar.
+
 ### notification (phone → Mac)
 
 ```json
-{"v":1,"type":"notification","app":"WhatsApp","package":"com.whatsapp","title":"Alice","body":"Dinner at 8?","key":"0|com.whatsapp|123|null|10001","ts":1796288690.5}
+{"v":1,"type":"notification","app":"WhatsApp","package":"com.whatsapp","title":"Alice","body":"Dinner at 8?","key":"0|com.whatsapp|123|null|10001","icon":"iVBORw0KGgo…","ts":1796288690.5}
 ```
 
 `app` is the user-visible app name, `title`/`body` come from the Android
 notification, `key` is the StatusBarNotification key (used for dedupe and
 for replies), and `canReply` is true when the notification exposes a
-`RemoteInput` reply action. Ongoing, group-summary, media and dialer
-notifications are not sent.
+`RemoteInput` reply action. `icon` is an optional small base64 PNG: the
+notification's large icon (usually the sender avatar) when present,
+otherwise the small icon or app icon. Ongoing, group-summary, media and
+dialer notifications are not sent.
 
 ### command (Mac → phone)
 

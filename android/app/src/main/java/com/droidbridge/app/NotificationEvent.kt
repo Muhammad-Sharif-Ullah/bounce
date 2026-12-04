@@ -9,7 +9,8 @@ data class NotificationEvent(
     val body: String,
     val key: String,
     val postedAt: Long,
-    val canReply: Boolean = false
+    val canReply: Boolean = false,
+    val icon: String? = null
 ) {
     fun json(): String {
         val payload = JSONObject()
@@ -21,6 +22,7 @@ data class NotificationEvent(
         payload.put("body", body)
         payload.put("key", key)
         payload.put("canReply", canReply)
+        if (icon != null) payload.put("icon", icon)
         payload.put("ts", postedAt / 1000.0)
         return payload.toString()
     }

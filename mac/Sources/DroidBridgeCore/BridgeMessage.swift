@@ -30,6 +30,8 @@ public struct BridgeMessage: Codable, Sendable {
     public var ok: Bool?
     public var message: String?
     public var canReply: Bool?
+    public var icon: String?
+    public var photo: String?
 
     public init(
         v: Int? = 1,
@@ -51,7 +53,9 @@ public struct BridgeMessage: Codable, Sendable {
         text: String? = nil,
         ok: Bool? = nil,
         message: String? = nil,
-        canReply: Bool? = nil
+        canReply: Bool? = nil,
+        icon: String? = nil,
+        photo: String? = nil
     ) {
         self.v = v
         self.type = type
@@ -73,6 +77,8 @@ public struct BridgeMessage: Codable, Sendable {
         self.ok = ok
         self.message = message
         self.canReply = canReply
+        self.icon = icon
+        self.photo = photo
     }
 
     public func encodedLine() -> Data {
@@ -143,6 +149,7 @@ public struct CallRecord: Identifiable, Sendable, Equatable {
     public var duration: Int?
     public var device: String?
     public var transport: String
+    public var photo: Data?
 
     public init(
         id: UUID = UUID(),
@@ -153,7 +160,8 @@ public struct CallRecord: Identifiable, Sendable, Equatable {
         endedAt: Date? = nil,
         duration: Int? = nil,
         device: String? = nil,
-        transport: String
+        transport: String,
+        photo: Data? = nil
     ) {
         self.id = id
         self.number = number
@@ -164,6 +172,7 @@ public struct CallRecord: Identifiable, Sendable, Equatable {
         self.duration = duration
         self.device = device
         self.transport = transport
+        self.photo = photo
     }
 
     public var displayNumber: String {

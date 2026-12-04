@@ -77,6 +77,10 @@ adb reverse tcp:8765 tcp:8765
 Open **DroidBridge** on the phone and tap **Start bridge**. Grant phone
 permissions when asked (call state + call log are needed to read the number).
 
+Grant **Contacts** too if you want caller names and photos. Without it calls
+still work; the Mac shows the number and a generic avatar. Notification cards
+use the app icon, or the sender's avatar when the app provides one.
+
 Tap **Allow background running** so Android keeps the Wi-Fi link alive while
 the screen is off. The bridge runs as a `connectedDevice` foreground service
 (no 6-hour limit), holds a partial wake lock and a low-latency Wi-Fi lock, and

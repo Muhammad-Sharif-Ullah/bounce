@@ -17,11 +17,11 @@ final class IncomingCallPanel {
             onDecline: {}
         )
         hosting = NSHostingView(rootView: initial)
-        hosting.frame = NSRect(x: 0, y: 0, width: 404, height: 192)
+        hosting.frame = NSRect(x: 0, y: 0, width: 404, height: 214)
         hosting.autoresizingMask = [.width, .height]
 
         panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 404, height: 192),
+            contentRect: NSRect(x: 0, y: 0, width: 404, height: 214),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false

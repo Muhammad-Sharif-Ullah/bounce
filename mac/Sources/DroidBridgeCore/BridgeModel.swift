@@ -29,6 +29,7 @@ public final class BridgeModel: ObservableObject {
     public let port: UInt16
     private let server: BridgeServer
     private let discovery: DiscoveryResponder
+    private var devicesByHost: [String: DeviceInfo] = [:]
     private var lastRingKey: String?
     private var lastRingAt: Date = .distantPast
     private var lastNotificationKey: String?
@@ -172,11 +173,13 @@ public final class BridgeModel: ObservableObject {
         switch message.type {
         case "hello":
             let transport = message.transport ?? peer.transport
-            device = DeviceInfo(
+            let info = DeviceInfo(
                 name: message.device ?? "Android device",
                 android: message.android ?? "?",
                 transport: transport
             )
+            devicesByHost[peer.host] = info
+            device = info
             statusText = "Phone connected"
         case "call":
             guard let state = message.state else { return }
@@ -196,7 +199,8 @@ public final class BridgeModel: ObservableObject {
     }
 
     private func applyCall(state: CallState, message: BridgeMessage, peer: Peer) {
-        let transport = message.transport ?? device?.transport ?? peer.transport
+        let transport = message.transport ?? peer.transport
+        let sourceDevice = devicesByHost[peer.host]
         let number = (message.number?.isEmpty == false ? message.number! : "Unknown number")
         let startedAt = message.ts.map { Date(timeIntervalSince1970: $0) } ?? Date()
 
@@ -207,13 +211,15 @@ public final class BridgeModel: ObservableObject {
             lastRingKey = key
             lastRingAt = Date()
 
+            let contactPhoto = message.photo.flatMap { Data(base64Encoded: $0) }
             let record = CallRecord(
                 number: number,
                 name: message.name,
                 state: .ringing,
                 startedAt: startedAt,
-                device: device?.name,
-                transport: transport
+                device: sourceDevice?.name ?? device?.name,
+                transport: transport,
+                photo: contactPhoto
             )
             activeCall = record
             history.insert(record, at: 0)
@@ -231,8 +237,9 @@ public final class BridgeModel: ObservableObject {
                     startedAt: startedAt,
                     endedAt: state == .answered ? nil : Date(),
                     duration: message.durationSec,
-                    device: device?.name,
-                    transport: transport
+                    device: sourceDevice?.name ?? device?.name,
+                    transport: transport,
+                    photo: message.photo.flatMap { Data(base64Encoded: $0) }
                 )
                 if state == .answered {
                     activeCall = fallback
@@ -247,6 +254,12 @@ public final class BridgeModel: ObservableObject {
 
             record.state = state
             record.duration = message.durationSec ?? record.duration
+            if record.name == nil, let name = message.name, !name.isEmpty {
+                record.name = name
+            }
+            if record.photo == nil, let photo = message.photo.flatMap({ Data(base64Encoded: $0) }) {
+                record.photo = photo
+            }
             if state == .answered {
                 activeCall = record
             } else {
@@ -281,7 +294,8 @@ public final class BridgeModel: ObservableObject {
             body: body,
             receivedAt: message.ts.map { Date(timeIntervalSince1970: $0) } ?? Date(),
             notificationKey: message.key ?? "",
-            canReply: message.canReply ?? false
+            canReply: message.canReply ?? false,
+            iconData: message.icon.flatMap { Data(base64Encoded: $0) }
         )
         notifications.insert(item, at: 0)
         if notifications.count > 100 {

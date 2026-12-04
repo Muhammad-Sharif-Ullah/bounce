@@ -87,7 +87,8 @@ class MainActivity : Activity() {
     /** Ask once per missing permission, without blocking the bridge. */
     private fun promptForMissingPermissions() {
         if (!hasPhonePermission()) return
-        val missing = missingPermissions().filter { it !in askedPermissions }
+        val missing = (missingPermissions() + optionalPermissions())
+            .filter { it !in askedPermissions }
         if (missing.isEmpty()) return
         askedPermissions += missing
         requestPermissions(missing.toTypedArray(), REQUEST_PERMISSIONS)
@@ -403,6 +404,9 @@ class MainActivity : Activity() {
         }
         return wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
     }
+
+    private fun optionalPermissions(): List<String> =
+        listOf(Manifest.permission.READ_CONTACTS)
 
     private fun notificationAccessEnabled(): Boolean {
         val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false

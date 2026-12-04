@@ -5,7 +5,9 @@ import org.json.JSONObject
 data class CallEvent(
     val state: String,
     val number: String?,
-    val durationSec: Int? = null
+    val durationSec: Int? = null,
+    val name: String? = null,
+    val photo: String? = null
 ) {
     fun json(): String {
         val payload = JSONObject()
@@ -15,6 +17,8 @@ data class CallEvent(
         payload.put("number", number ?: "")
         payload.put("ts", System.currentTimeMillis() / 1000.0)
         if (durationSec != null) payload.put("durationSec", durationSec)
+        if (!name.isNullOrEmpty()) payload.put("name", name)
+        if (!photo.isNullOrEmpty()) payload.put("photo", photo)
         return payload.toString()
     }
 }

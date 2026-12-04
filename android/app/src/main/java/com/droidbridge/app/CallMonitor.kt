@@ -6,7 +6,7 @@ import android.telephony.TelephonyManager
 
 /** Turns telephony state changes into ringing / answered / missed / ended events. */
 class CallMonitor(
-    context: Context,
+    private val context: Context,
     private val onEvent: (CallEvent) -> Unit
 ) {
     private val telephony = context.getSystemService(TelephonyManager::class.java)
@@ -49,7 +49,15 @@ class CallMonitor(
                 answered = false
                 answeredAt = 0L
                 BridgeState.log("Incoming call ${number ?: "(unknown)"}")
-                onEvent(CallEvent("ringing", number))
+                val contact = ContactLookup.lookup(context, number)
+                onEvent(
+                    CallEvent(
+                        state = "ringing",
+                        number = number,
+                        name = contact.name,
+                        photo = contact.photo
+                    )
+                )
             }
 
             TelephonyManager.CALL_STATE_OFFHOOK -> {
@@ -57,7 +65,15 @@ class CallMonitor(
                     answered = true
                     answeredAt = System.currentTimeMillis()
                     BridgeState.log("Call answered ${number ?: ""}".trim())
-                    onEvent(CallEvent("answered", number))
+                    val contact = ContactLookup.lookup(context, number)
+                    onEvent(
+                        CallEvent(
+                            state = "answered",
+                            number = number,
+                            name = contact.name,
+                            photo = contact.photo
+                        )
+                    )
                 }
             }
 
@@ -65,7 +81,15 @@ class CallMonitor(
                 when {
                     lastState == TelephonyManager.CALL_STATE_RINGING && !answered -> {
                         BridgeState.log("Missed call ${number ?: ""}".trim())
-                        onEvent(CallEvent("missed", number))
+                        val contact = ContactLookup.lookup(context, number)
+                        onEvent(
+                            CallEvent(
+                                state = "missed",
+                                number = number,
+                                name = contact.name,
+                                photo = contact.photo
+                            )
+                        )
                     }
                     lastState == TelephonyManager.CALL_STATE_OFFHOOK -> {
                         val duration = if (answeredAt > 0) {

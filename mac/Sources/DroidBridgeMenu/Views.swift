@@ -95,17 +95,26 @@ struct PopoverView: View {
         let tint = ringing ? Theme.red : Theme.green
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                Image(systemName: ringing ? "phone.arrow.down.left.circle.fill" : "phone.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(tint)
+                ContactAvatar(
+                    photo: call.photo,
+                    tint: tint,
+                    symbol: ringing ? "phone.arrow.down.left.fill" : "phone.fill",
+                    size: 32
+                )
                 VStack(alignment: .leading, spacing: 1) {
                     Text(ringing ? "Incoming call" : "On call")
                         .font(.system(size: 10, weight: .bold))
                         .tracking(0.8)
                         .foregroundStyle(tint)
-                    Text(call.displayNumber)
+                    Text(call.name ?? call.displayNumber)
                         .font(.system(size: 16, weight: .semibold, design: .rounded))
                         .lineLimit(1)
+                    if call.name != nil {
+                        Text(call.displayNumber)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer()
                 Button {
@@ -444,22 +453,22 @@ private struct CallRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(tint.opacity(0.13))
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(tint)
-            }
-            .frame(width: 30, height: 30)
+            ContactAvatar(photo: record.photo, tint: tint, symbol: symbol, size: 30)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(record.displayNumber)
+                Text(record.name ?? record.displayNumber)
                     .font(.system(size: 12.5, weight: .medium))
                     .lineLimit(1)
-                Text("\(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                if let name = record.name, !name.isEmpty {
+                    Text("\(record.displayNumber) · \(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("\(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Spacer()
@@ -511,14 +520,7 @@ extension PopoverView {
         let isExpanded = expandedNotifications.contains(item.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Theme.blue.opacity(0.14))
-                    Image(systemName: "bell.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Theme.blue)
-                }
-                .frame(width: 30, height: 30)
+                AppIconBadge(icon: item.iconData, symbol: "bell.fill", tint: Theme.blue, size: 30)
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -636,7 +638,7 @@ struct IncomingCallView: View {
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(1.4)
                 Spacer()
-                Text((device?.transport ?? call.transport).uppercased())
+                Text(call.transport.uppercased())
                     .font(.system(size: 9, weight: .bold))
                     .tracking(0.8)
                     .padding(.horizontal, 7)
@@ -654,49 +656,80 @@ struct IncomingCallView: View {
             }
             .foregroundStyle(.white.opacity(0.92))
 
-            Text(call.displayNumber)
-                .font(.system(size: 29, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+            HStack(spacing: 12) {
+                ContactAvatar(
+                    photo: call.photo,
+                    tint: .white,
+                    symbol: "phone.fill",
+                    size: 46
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(call.name ?? call.displayNumber)
+                        .font(.system(size: 27, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    if call.name != nil {
+                        Text(call.displayNumber)
+                            .font(.system(size: 12, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                    }
+                }
+            }
 
             HStack(spacing: 8) {
-                if let device {
+                if let name = call.device {
+                    Text(device?.name == name ? "\(name) · Android \(device?.android ?? "?")" : name)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(-1)
+                } else if let device {
                     Text("\(device.name) · Android \(device.android)")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(-1)
                 }
                 Spacer(minLength: 4)
                 Button("Copy", action: onCopy)
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.9))
+                    .lineLimit(1)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(.white.opacity(0.14), in: Capsule())
+                    .fixedSize()
                 Button(action: onDecline) {
                     Label("Decline", systemImage: "phone.down.fill")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(.white.opacity(0.18), in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 Button(action: onAnswer) {
                     Label("Answer", systemImage: "phone.fill")
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(Color(red: 0.05, green: 0.42, blue: 0.22))
+                        .lineLimit(1)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 6)
                         .background(.white, in: Capsule())
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
             }
         }
         .padding(18)
-        .frame(width: 380, height: 168, alignment: .topLeading)
+        .frame(width: 380, height: 190, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(
@@ -749,11 +782,27 @@ struct MissedCallView: View {
             }
             .foregroundStyle(.white.opacity(0.92))
 
-            Text(call.displayNumber)
-                .font(.system(size: 22, weight: .semibold, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+            HStack(spacing: 12) {
+                ContactAvatar(
+                    photo: call.photo,
+                    tint: .white,
+                    symbol: "phone.down.fill",
+                    size: 40
+                )
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(call.name ?? call.displayNumber)
+                        .font(.system(size: 21, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    if call.name != nil {
+                        Text(call.displayNumber)
+                            .font(.system(size: 11, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                }
+            }
 
             HStack(spacing: 8) {
                 Spacer()
@@ -776,7 +825,7 @@ struct MissedCallView: View {
             }
         }
         .padding(16)
-        .frame(width: 380, height: 152, alignment: .topLeading)
+        .frame(width: 380, height: 176, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(
@@ -809,8 +858,7 @@ struct NotificationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "bell.badge.fill")
-                    .font(.system(size: 14))
+                AppIconBadge(icon: item.iconData, symbol: "bell.badge.fill", tint: .white, size: 22)
                 Text("NOTIFICATION")
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(1.3)
@@ -883,5 +931,60 @@ struct NotificationView: View {
                 .strokeBorder(.white.opacity(0.12))
         )
         .padding(12)
+    }
+}
+
+
+// MARK: - Avatars
+
+/// Round contact photo, or a tinted symbol when the phone sent none.
+struct ContactAvatar: View {
+    let photo: Data?
+    let tint: Color
+    let symbol: String
+    var size: CGFloat = 30
+
+    var body: some View {
+        Group {
+            if let photo, let image = NSImage(data: photo) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: size, height: size)
+                    .background(tint.opacity(0.13), in: Circle())
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
+/// Rounded app icon, or a tinted symbol when the app sent none.
+struct AppIconBadge: View {
+    let icon: Data?
+    let symbol: String
+    let tint: Color
+    var size: CGFloat = 30
+
+    var body: some View {
+        Group {
+            if let icon, let image = NSImage(data: icon) {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 0.38, weight: .medium))
+                    .foregroundStyle(tint)
+                    .frame(width: size, height: size)
+                    .background(tint.opacity(0.14))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous))
     }
 }

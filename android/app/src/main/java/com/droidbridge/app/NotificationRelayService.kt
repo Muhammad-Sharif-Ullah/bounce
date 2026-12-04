@@ -104,7 +104,8 @@ class NotificationRelayService : NotificationListenerService() {
             body = body.take(600),
             key = sbn.key ?: sbn.packageName,
             postedAt = sbn.postTime,
-            canReply = notification.actions?.any { !it.remoteInputs.isNullOrEmpty() } == true
+            canReply = notification.actions?.any { !it.remoteInputs.isNullOrEmpty() } == true,
+            icon = notificationIcon(notification, sbn.packageName)
         )
     }
 
@@ -126,6 +127,18 @@ class NotificationRelayService : NotificationListenerService() {
         val big = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
         if (big.isNotEmpty()) return big
         return extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+    }
+
+    /** Sender avatar when the app provides one, otherwise the app icon. */
+    private fun notificationIcon(notification: Notification, pkg: String): String? {
+        try {
+            Images.fromIcon(this, notification.getLargeIcon())?.let { return it }
+            Images.fromIcon(this, notification.getSmallIcon())?.let { return it }
+            Images.fromDrawable(packageManager.getApplicationIcon(pkg))?.let { return it }
+        } catch (_: Exception) {
+            // An unreadable icon must never drop the notification itself.
+        }
+        return null
     }
 
     private fun appLabel(pkg: String): String {
