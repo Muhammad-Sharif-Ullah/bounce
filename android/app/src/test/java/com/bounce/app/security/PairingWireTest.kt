@@ -46,7 +46,8 @@ class PairingWireTest {
         assertEquals(PairingWire.Reply.Paired(""), PairingWire.parse("""{"type":"paired","ok":true}"""))
         assertEquals(PairingWire.Reply.Failed("Code rejected on the Mac"),
             PairingWire.parse("""{"type":"paired","ok":false,"message":"Code rejected on the Mac"}"""))
-        assertEquals(PairingWire.Reply.Failed(""), PairingWire.parse("""{"type":"paired"}"""))
+        assertEquals(PairingWire.Reply.Failed("The Mac refused pairing"), PairingWire.parse("""{"type":"paired"}"""))
+        assertEquals(PairingWire.Reply.Failed("The Mac refused pairing"), PairingWire.parse("""{"type":"paired","ok":false,"message":" "}"""))
     }
 
     @Test fun ignoresOtherLines() {
@@ -61,6 +62,15 @@ class PairingWireTest {
         assertEquals(emptyList<String>(), PairingWire.hostsToStore("localhost"))
         assertEquals(emptyList<String>(), PairingWire.hostsToStore("::1"))
         assertEquals(listOf("192.168.1.5"), PairingWire.hostsToStore("192.168.1.5"))
+    }
+
+    @Test fun qrHostsStoredAfterUsbPairing() {
+        assertEquals(listOf("192.168.1.5", "10.0.0.2"),
+            PairingWire.qrHostsToStore("127.0.0.1", listOf("192.168.1.5", "10.0.0.2")))
+        // The host that worked goes first.
+        assertEquals(listOf("10.0.0.2", "192.168.1.5"),
+            PairingWire.qrHostsToStore("10.0.0.2", listOf("192.168.1.5", "10.0.0.2")))
+        assertEquals(listOf("10.0.0.2"), PairingWire.qrHostsToStore("127.0.0.1", listOf("127.0.0.1", "10.0.0.2")))
     }
 
     @Test fun splitsLinesAcrossChunks() {

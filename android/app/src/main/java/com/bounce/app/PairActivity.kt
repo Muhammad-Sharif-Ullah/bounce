@@ -53,6 +53,8 @@ class PairActivity : Activity() {
         private const val USB_HOST = "127.0.0.1"
         /** QR pairing, and code pairing once both sides confirmed: how long to wait for `paired`. */
         private const val REPLY_TIMEOUT_MS = 10_000L
+        /** Per-host connect + handshake budget (Tls.socket's default). */
+        private const val CONNECT_TIMEOUT_MS = 2500
         /** Read timeout used to poll for Cancel and for the user's decision. */
         private const val POLL_MS = 250
     }
@@ -133,22 +135,32 @@ class PairActivity : Activity() {
             val proof = Pairing.base64url(Pairing.proof(uri.secret, uri.fingerprint, phoneFp))
             // USB first (adb reverse), then each address the Mac listed.
             val hosts = (listOf(USB_HOST) + uri.hosts.filter { !PairedMacs.isLoopback(it) }).distinct()
+            // One deadline for the whole attempt: every connect plus the wait for `paired`.
+            val deadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS
             for (host in hosts) {
                 if (a.cancelled) return@start
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) break
                 a.ui { detailView.text = "Trying $host…" }
                 val socket = try {
-                    a.connect(host, uri.port, pinned = uri.fingerprint)
+                    a.connect(host, uri.port, pinned = uri.fingerprint,
+                        timeoutMs = minOf(left, CONNECT_TIMEOUT_MS.toLong()).toInt())
                 } catch (e: Exception) {
                     if (a.cancelled) return@start
                     Log.i(TAG, "QR pairing: $host failed: ${e.message ?: e.javaClass.simpleName}")
                     continue   // unreachable, or not the Mac in the QR code
                 }
-                a.converse(socket, host, uri.fingerprint, PairingWire.pairQr(proof, Battery.deviceName(), Battery.deviceId(this)),
-                    codeMode = false, fallbackName = uri.name)
+                a.converse(socket, uri.fingerprint, PairingWire.pairQr(proof, Battery.deviceName(), Battery.deviceId(this)),
+                    codeMode = false, fallbackName = uri.name, replyDeadline = deadline,
+                    storeHosts = PairingWire.qrHostsToStore(host, uri.hosts))
                 return@start
             }
-            a.fail("Pairing failed",
-                "Couldn't reach $name. Keep Pair a phone open on the Mac and put both on the same network, or connect USB.")
+            if (System.currentTimeMillis() >= deadline) {
+                a.fail("Pairing failed", "The Mac didn't answer in time.")
+            } else {
+                a.fail("Pairing failed",
+                    "Couldn't reach $name. Keep Pair a phone open on the Mac and put both on the same network, or connect USB.")
+            }
         }
     }
 
@@ -205,8 +217,10 @@ class PairActivity : Activity() {
                 return@start
             }
             a.code = Pairing.code(macFp, Identity.fingerprint())
-            a.converse(socket, host, macFp, PairingWire.pairCode(Battery.deviceName(), Battery.deviceId(this)),
-                codeMode = true, fallbackName = "")
+            a.converse(socket, macFp, PairingWire.pairCode(Battery.deviceName(), Battery.deviceId(this)),
+                codeMode = true, fallbackName = "",
+                replyDeadline = System.currentTimeMillis() + REPLY_TIMEOUT_MS,
+                storeHosts = PairingWire.hostsToStore(host))
         }
     }
 
@@ -281,9 +295,15 @@ class PairActivity : Activity() {
             showFailure(title, detail, retry = { begin(intent) })
         }
 
-        fun connect(host: String, port: Int, pinned: ByteArray?, onLeaf: (ByteArray) -> Unit = {}): SSLSocket {
+        fun connect(
+            host: String,
+            port: Int,
+            pinned: ByteArray?,
+            onLeaf: (ByteArray) -> Unit = {},
+            timeoutMs: Int = CONNECT_TIMEOUT_MS,
+        ): SSLSocket {
             val socket = try {
-                Tls.socket(host, port, pinned = pinned, onLeaf = onLeaf, onConnecting = {
+                Tls.socket(host, port, pinned = pinned, onLeaf = onLeaf, timeoutMs = timeoutMs, onConnecting = {
                     connecting = it
                     if (cancelled) it.close()
                 })
@@ -297,17 +317,27 @@ class PairActivity : Activity() {
 
         /**
          * Sends [first] and reads the Mac's replies until `paired`, a failure, Cancel or a timeout.
-         * QR mode waits [REPLY_TIMEOUT_MS] for `paired`. Code mode has no cap while the user reads
-         * the code (the Mac's 120 s window governs), then the same cap once both sides confirmed.
+         * The first reply must arrive by [replyDeadline] (QR: the attempt's one overall deadline).
+         * Code mode has no cap while the user reads the code (the Mac's 120 s window governs),
+         * then [REPLY_TIMEOUT_MS] once both sides confirmed. On success, [storeHosts] become the
+         * Mac's lastHosts (never loopback).
          */
-        fun converse(socket: SSLSocket, host: String, macFp: ByteArray, first: String, codeMode: Boolean, fallbackName: String) {
+        fun converse(
+            socket: SSLSocket,
+            macFp: ByteArray,
+            first: String,
+            codeMode: Boolean,
+            fallbackName: String,
+            replyDeadline: Long,
+            storeHosts: List<String>,
+        ) {
             val out = socket.getOutputStream()
             val input = socket.getInputStream()
             val lines = LineSplitter()
             val buffer = ByteArray(8192)
             socket.soTimeout = POLL_MS
             write(out, first)
-            var deadline: Long? = System.currentTimeMillis() + REPLY_TIMEOUT_MS
+            var deadline: Long? = replyDeadline
             var codeShown = false
             var phoneConfirmed = false
             var macConfirmed = false
@@ -356,7 +386,7 @@ class PairActivity : Activity() {
                             }
                             val name = reply.name.ifBlank { fallbackName }.ifBlank { "Mac" }
                             prefs.pairedMacs().add(PairedMac(Pairing.hex(macFp), name,
-                                PairingWire.hostsToStore(host), System.currentTimeMillis()))
+                                storeHosts, System.currentTimeMillis()))
                             BounceService.reconnect()
                             ui { showSuccess(name) }
                             return

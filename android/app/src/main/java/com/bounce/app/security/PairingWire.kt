@@ -12,6 +12,7 @@ import java.io.IOException
 object PairingWire {
     /** The Mac drops a connection that sends or receives a longer line. */
     const val MAX_LINE_BYTES = 256 * 1024
+    const val REFUSED = "The Mac refused pairing"
 
     sealed class Reply {
         /** Code mode: the Mac is showing its code; the phone computes the same one. */
@@ -37,13 +38,20 @@ object PairingWire {
             "pair_code" -> Reply.Code
             "pair_confirm" -> if (o.optBoolean("ok", false)) Reply.MacConfirmed else null
             "paired" -> if (o.optBoolean("ok", false)) Reply.Paired(o.optString("name"))
-                else Reply.Failed(o.optString("message"))
+                else Reply.Failed(o.optString("message").ifBlank { REFUSED })
             else -> null
         }
     }
 
     /** USB loopback is never remembered: it is always tried anyway. */
     fun hostsToStore(host: String): List<String> = if (PairedMacs.isLoopback(host)) emptyList() else listOf(host)
+
+    /**
+     * After QR pairing: the host that worked (unless loopback) first, then the QR code's other
+     * addresses, so a phone paired over USB still has Wi-Fi addresses to try.
+     */
+    fun qrHostsToStore(used: String, uriHosts: List<String>): List<String> =
+        (hostsToStore(used) + uriHosts.filter { !PairedMacs.isLoopback(it) }).distinct()
 
     private fun pair(mode: String, device: String, deviceId: String): JSONObject =
         JSONObject().put("v", 2).put("type", "pair").put("mode", mode)

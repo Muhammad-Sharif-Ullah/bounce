@@ -53,7 +53,8 @@ class BounceService : Service() {
     }
 
     private lateinit var prefs: Prefs
-    private var client: BounceClient? = null
+    /** Read by [reconnect] from the pairing thread. */
+    @Volatile private var client: BounceClient? = null
     private var monitor: CallMonitor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
