@@ -212,11 +212,14 @@ class PairActivity : Activity() {
                 a.connect(host, port, pinned = null, onLeaf = { leaf = it })
             } catch (e: Exception) {
                 if (a.cancelled) return@start
-                // TCP worked but TLS did not (closed, timed out, not TLS): maybe a Bounce 1.x Mac.
+                // TCP worked but TLS did not (closed, timed out, not TLS): Pair a phone isn't open
+                // on the Mac (it then refuses unknown phones), or it runs Bounce 1.x.
                 val tlsTrouble = e !is Tls.ConnectFailure
-                if (usbFallback) a.fail(NO_MAC, PairingWire.codeFailureDetail("", tlsTrouble))
-                else a.fail("Pairing failed", PairingWire.codeFailureDetail(
-                    "Couldn't reach the Mac at $host: ${e.message ?: e.javaClass.simpleName}", tlsTrouble))
+                val detail = if (tlsTrouble) "The Mac at $host refused the secure connection. " +
+                    "Open Pair a phone on your Mac and try again."
+                    else "Couldn't reach the Mac at $host: ${e.message ?: e.javaClass.simpleName}"
+                if (usbFallback && !tlsTrouble) a.fail(NO_MAC, "")
+                else a.fail("Pairing failed", PairingWire.codeFailureDetail(detail, tlsTrouble))
                 return@start
             }
             val macFp = leaf
