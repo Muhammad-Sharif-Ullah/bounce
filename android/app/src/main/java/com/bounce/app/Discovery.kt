@@ -11,7 +11,16 @@ import java.net.SocketTimeoutException
 object Discovery {
     const val PORT = 8766
 
-    fun findMac(context: Context): String? {
+    /** Reply format: `BOUNCE:<port>:<first 16 hex chars of the Mac's certificate fingerprint>`. */
+    private val REPLY = Regex("^BOUNCE:\\d+:([0-9a-fA-F]{16})$")
+
+    /** The fingerprint prefix (lowercase hex) of a discovery reply, or null if it is not one. */
+    fun parseReply(text: String): String? =
+        REPLY.matchEntire(text.trim())?.groupValues?.get(1)?.lowercase()
+
+    /** Every Mac that answered the probe, as (host, fingerprint prefix), in reply order. */
+    fun findMacs(context: Context): List<Pair<String, String>> {
+        val found = LinkedHashMap<String, String>()
         var socket: DatagramSocket? = null
         try {
             socket = DatagramSocket().apply {
@@ -26,7 +35,7 @@ object Discovery {
             }
 
             val buffer = ByteArray(128)
-            val deadline = System.currentTimeMillis() + 1600
+            var deadline = System.currentTimeMillis() + 1600
             while (System.currentTimeMillis() < deadline) {
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
@@ -34,17 +43,21 @@ object Discovery {
                 } catch (_: SocketTimeoutException) {
                     continue
                 }
-                val text = String(packet.data, 0, packet.length).trim()
-                if (text.startsWith("BOUNCE:")) {
-                    return packet.address.hostAddress
+                val prefix = parseReply(String(packet.data, 0, packet.length, Charsets.UTF_8)) ?: continue
+                val host = packet.address.hostAddress ?: continue
+                if (found.isEmpty()) {
+                    // Other Macs on the network answer at about the same time; don't wait the full window.
+                    deadline = minOf(deadline, System.currentTimeMillis() + 300)
+                    socket.soTimeout = 150
                 }
+                found.putIfAbsent(host, prefix)
             }
         } catch (_: Exception) {
             // Discovery is best effort.
         } finally {
             socket?.close()
         }
-        return null
+        return found.map { it.key to it.value }
     }
 
     @Suppress("DEPRECATION")

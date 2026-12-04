@@ -28,7 +28,7 @@ object Battery {
     }
 
     fun message(reading: Reading): String = JSONObject()
-        .put("v", 1)
+        .put("v", 2)
         .put("type", "battery")
         .put("battery", reading.level)
         .put("charging", reading.charging)

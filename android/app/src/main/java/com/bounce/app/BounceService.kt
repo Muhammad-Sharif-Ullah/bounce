@@ -134,7 +134,7 @@ class BounceService : Service() {
                 val result = runCatching { handleCommand(action, key, text, number) }
                     .getOrElse { it.message ?: "Command failed" }
                 val payload = org.json.JSONObject()
-                    .put("v", 1)
+                    .put("v", 2)
                     .put("type", "result")
                     .put("action", action)
                     .put("ok", result == null)

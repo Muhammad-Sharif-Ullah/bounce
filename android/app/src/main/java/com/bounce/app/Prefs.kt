@@ -13,9 +13,16 @@ class Prefs(context: Context) {
         get() = sp.getInt("port", 8765)
         set(value) = sp.edit().putInt("port", value).apply()
 
-    var lastHost: String
-        get() = sp.getString("last_host", "") ?: ""
-        set(value) = sp.edit().putString("last_host", value).apply()
+    /** Fingerprint (hex) of the Mac last reached over USB; tried first on loopback. */
+    var usbFingerprint: String
+        get() = sp.getString("usb_fingerprint", "") ?: ""
+        set(value) = sp.edit().putString("usb_fingerprint", value).apply()
+
+    /** Paired Macs as JSON, see [PairedMacs]. Written synchronously so pairing survives a crash. */
+    fun pairedMacs(): PairedMacs = PairedMacs(
+        load = { sp.getString("paired_macs", "") ?: "" },
+        save = { sp.edit().putString("paired_macs", it).commit() },
+    )
 
     var autoStart: Boolean
         get() = sp.getBoolean("auto_start", true)

@@ -11,7 +11,7 @@ data class CallEvent(
 ) {
     fun json(): String {
         val payload = JSONObject()
-        payload.put("v", 1)
+        payload.put("v", 2)
         payload.put("type", "call")
         payload.put("state", state)
         payload.put("number", number ?: "")

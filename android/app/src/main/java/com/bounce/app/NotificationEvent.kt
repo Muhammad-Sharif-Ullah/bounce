@@ -14,7 +14,7 @@ data class NotificationEvent(
 ) {
     fun json(): String {
         val payload = JSONObject()
-        payload.put("v", 1)
+        payload.put("v", 2)
         payload.put("type", "notification")
         payload.put("app", app)
         payload.put("package", packageName)
