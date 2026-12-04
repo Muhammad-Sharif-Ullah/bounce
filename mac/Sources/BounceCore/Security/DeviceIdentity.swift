@@ -22,6 +22,7 @@ public final class DeviceIdentity {
         case badCertificate
         case signProbeTimedOut
         case signProbeFailed(String)
+        case keyMismatch
 
         public var description: String {
             switch self {
@@ -31,6 +32,7 @@ public final class DeviceIdentity {
             case .badCertificate: return "stored certificate could not be parsed"
             case .signProbeTimedOut: return "signing with the identity key timed out (keychain prompt?)"
             case let .signProbeFailed(why): return "signing with the identity key failed: \(why)"
+            case .keyMismatch: return "key.raw does not match the loaded certificate"
             }
         }
     }
@@ -82,6 +84,11 @@ public final class DeviceIdentity {
                 _ = chmod(keyURL.path, 0o600)
                 _ = chmod(certURL.path, 0o600)
                 return DeviceIdentity(directory: directory, certificateDER: der)
+            }
+            let fm = FileManager.default
+            if fm.fileExists(atPath: keyURL.path) || fm.fileExists(atPath: certURL.path) {
+                NSLog("Bounce: identity files in %@ failed validation; generating a new identity "
+                      + "(paired phones will need to pair again)", directory.path)
             }
             // New identity: any keychain built for an old key is stale.
             removeKeychain(in: directory)
@@ -148,12 +155,22 @@ public final class DeviceIdentity {
                 NSLog("Bounce: identity keychain unusable (\(error)); rebuilding it")
             }
         }
-        // Missing password, missing keychain, or an unusable one: rebuild both.
+        // Missing password, missing keychain, or an unusable one: rebuild both, but only from a key
+        // that belongs to this certificate (key.raw may have been replaced since we loaded).
+        let key = try loadKey()
+        guard let pub = SecCertificateCopyKey(cert),
+              let pubData = SecKeyCopyExternalRepresentation(pub, nil) as Data?,
+              pubData == key.publicKey.x963Representation else {
+            NSLog("Bounce: key.raw in %@ does not match the loaded certificate; not rebuilding the keychain",
+                  directory.path)
+            throw IdentityError.keyMismatch
+        }
         Self.removeKeychain(in: directory)
-        return try createKeychainIdentity(kcPath: kcURL.path, pwURL: pwURL, cert: cert)
+        return try createKeychainIdentity(kcPath: kcURL.path, pwURL: pwURL, cert: cert, key: key)
     }
 
-    private func createKeychainIdentity(kcPath: String, pwURL: URL, cert: SecCertificate) throws -> SecIdentity {
+    private func createKeychainIdentity(kcPath: String, pwURL: URL, cert: SecCertificate,
+                                        key: P256.Signing.PrivateKey) throws -> SecIdentity {
         var pw = Data(count: 32)
         let rc = pw.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard rc == errSecSuccess else { throw IdentityError.keychain("SecRandomCopyBytes", rc) }
@@ -178,7 +195,7 @@ public final class DeviceIdentity {
         let access = try Self.anyApplicationAccess()
 
         // 4. Import the key as SEC1 DER.
-        let sec1 = Self.sec1DER(try loadKey())
+        let sec1 = Self.sec1DER(key)
         var format = SecExternalFormat.formatOpenSSL
         var itemType = SecExternalItemType.itemTypePrivateKey
         var params = SecItemImportExportKeyParameters()

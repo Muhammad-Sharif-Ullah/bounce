@@ -84,4 +84,28 @@ final class IdentityTests: XCTestCase {
         XCTAssertEqual(Set(results.compactMap { $0 }).count, 1)
         XCTAssertFalse(results.contains(nil))
     }
+
+    /// The keychain rebuild path must not build an identity from a key that does not match the
+    /// certificate; it throws and leaves the existing keychain alone.
+    func testKeychainRebuildRefusesMismatchedKey() throws {
+        let a = try DeviceIdentity.loadOrCreate(directory: tmp, commonName: "X")
+        _ = try a.secIdentity()
+        let kc = tmp.appendingPathComponent("bounce.keychain-db")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kc.path))
+        let b = try DeviceIdentity.loadOrCreate(directory: tmp, commonName: "X")
+        // Force the rebuild path (no password) and swap the key underneath the loaded identity.
+        try FileManager.default.removeItem(at: tmp.appendingPathComponent("keychain-password"))
+        try SecureFile.write(P256.Signing.PrivateKey().rawRepresentation, to: tmp.appendingPathComponent("key.raw"))
+        XCTAssertThrowsError(try b.secIdentity()) { error in
+            guard case DeviceIdentity.IdentityError.keyMismatch = error else { return XCTFail("\(error)") }
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kc.path), "keychain must not be removed")
+    }
+
+    func testCorruptIdentityIsRegenerated() throws {
+        let a = try DeviceIdentity.loadOrCreate(directory: tmp, commonName: "X")
+        try SecureFile.write(Data("junk".utf8), to: tmp.appendingPathComponent("cert.der"))
+        let b = try DeviceIdentity.loadOrCreate(directory: tmp, commonName: "X")
+        XCTAssertNotEqual(a.fingerprint, b.fingerprint)
+    }
 }

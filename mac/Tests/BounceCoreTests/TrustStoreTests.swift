@@ -46,4 +46,42 @@ final class TrustStoreTests: XCTestCase {
         XCTAssertEqual(s.phones, [])
         XCTAssertFalse(s.isTrusted(Data([0xaa])))
     }
+
+    /// Two stores on one file (menu app and CLI): a mutation reloads from disk under the file lock,
+    /// so neither overwrites the other's entries.
+    func testMutationsMergeAcrossInstances() {
+        let a = TrustStore(fileURL: tmpFile)
+        let b = TrustStore(fileURL: tmpFile)          // loaded before a writes
+        a.add(.init(fingerprint: "aa", name: "A", deviceId: "d1", pairedAt: .now))
+        b.add(.init(fingerprint: "bb", name: "B", deviceId: "d2", pairedAt: .now))
+        XCTAssertEqual(b.phones.map(\.fingerprint), ["aa", "bb"])
+        XCTAssertEqual(TrustStore(fileURL: tmpFile).phones.map(\.fingerprint), ["aa", "bb"])
+        a.remove(fingerprint: "bb")
+        XCTAssertEqual(TrustStore(fileURL: tmpFile).phones.map(\.fingerprint), ["aa"])
+    }
+
+    func testConcurrentAddsFromSeparateStoresAllPersist() {
+        let stores = [TrustStore(fileURL: tmpFile), TrustStore(fileURL: tmpFile)]
+        let group = DispatchGroup()
+        for (i, store) in stores.enumerated() {
+            group.enter()
+            Thread {
+                for n in 0..<20 {
+                    store.add(.init(fingerprint: String(format: "%02x%02x", i, n), name: "P", deviceId: nil, pairedAt: .now))
+                }
+                group.leave()
+            }.start()
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 20), .success)
+        XCTAssertEqual(TrustStore(fileURL: tmpFile).phones.count, 40)
+    }
+
+    func testCorruptTrustFileKeptAsideBeforeOverwrite() throws {
+        try "nonsense".write(to: tmpFile, atomically: true, encoding: .utf8)
+        let s = TrustStore(fileURL: tmpFile)
+        s.add(.init(fingerprint: "aa", name: "A", deviceId: nil, pairedAt: .now))
+        let aside = root.appendingPathComponent("trusted-phones.json.corrupt")
+        XCTAssertEqual(try String(contentsOf: aside, encoding: .utf8), "nonsense")
+        XCTAssertEqual(TrustStore(fileURL: tmpFile).phones.map(\.fingerprint), ["aa"])
+    }
 }
