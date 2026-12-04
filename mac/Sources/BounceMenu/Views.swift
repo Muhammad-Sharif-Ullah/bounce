@@ -467,6 +467,7 @@ struct PopoverView: View {
             phones: model.connectedPhones,
             defaultPhoneID: phoneFilter ?? model.defaultFilePhoneID,
             tag: { id in showsPhoneTags ? phoneTag(id, fallback: nil) : nil },
+            status: model.commandStatus,
             onSend: { urls, phoneID in model.sendFiles(urls, to: phoneID) },
             onCancel: { id in model.cancelTransfer(id) },
             onClear: { model.clearFinishedTransfers() }

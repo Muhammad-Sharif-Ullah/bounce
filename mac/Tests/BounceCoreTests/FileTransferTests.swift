@@ -443,6 +443,122 @@ final class FileTransferTests: XCTestCase {
         XCTAssertEqual(names(), [])
     }
 
+    // MARK: Fix round 1
+
+    func testStopCleansUpSynchronously() throws {
+        let ch = push(name: "quit.bin", size: 1000, id: "q")
+        ch.feed(Data(count: 10))
+        waitUntil("part file and placeholder exist") { self.transfer("q/0")?.transferred == 10 && self.names().count == 2 }
+        model.stop()
+        XCTAssertEqual(names(), [], "no part file and no placeholder right after stop(), without waiting")
+        XCTAssertTrue(ch.cancelled)
+    }
+
+    func testPartFileNamePattern() {
+        XCTAssertTrue(FileTransferManager.isPartFileName(".photo.jpg.0a1b2c3d.part"))
+        XCTAssertTrue(FileTransferManager.isPartFileName(".a b (1).pdf.deadbeef.part"))
+        XCTAssertFalse(FileTransferManager.isPartFileName("photo.jpg.0a1b2c3d.part"), "not hidden")
+        XCTAssertFalse(FileTransferManager.isPartFileName(".photo.jpg.0A1B2C3D.part"), "upper-case hex")
+        XCTAssertFalse(FileTransferManager.isPartFileName(".photo.jpg.0a1b2c3.part"), "7 hex")
+        XCTAssertFalse(FileTransferManager.isPartFileName(".notes.part"))
+        XCTAssertFalse(FileTransferManager.isPartFileName("..deadbeef.part"), "empty name")
+        XCTAssertFalse(FileTransferManager.isPartFileName(".x.deadbeef.part.txt"))
+    }
+
+    func testSweepRemovesOnlyOurStaleHiddenParts() throws {
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        for name in [".a.bin.0a1b2c3d.part", ".notes.part", "a.bin", "b.0a1b2c3d.part", ".dir.0a1b2c3d.part.keep"] {
+            FileManager.default.createFile(atPath: downloads.appendingPathComponent(name).path, contents: Data())
+        }
+        // A directory and a symlink with our pattern are not regular files: left alone.
+        try FileManager.default.createDirectory(at: downloads.appendingPathComponent(".d.bin.11111111.part"),
+                                                withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(atPath: downloads.appendingPathComponent(".l.bin.22222222.part").path,
+                                                   withDestinationPath: "/etc/hosts")
+        // Created after the cut-off: a transfer in progress, kept.
+        let cutoff = Date()
+        Thread.sleep(forTimeInterval: 0.05)
+        FileManager.default.createFile(atPath: downloads.appendingPathComponent(".new.bin.33333333.part").path, contents: Data())
+
+        let removed = model.fileTransfers.sweepStaleParts(createdBefore: cutoff)
+        XCTAssertEqual(removed, [".a.bin.0a1b2c3d.part"])
+        XCTAssertEqual(names(), [".d.bin.11111111.part", ".dir.0a1b2c3d.part.keep", ".l.bin.22222222.part",
+                                 ".new.bin.33333333.part", ".notes.part", "a.bin", "b.0a1b2c3d.part"])
+    }
+
+    func testFreeSpaceCountsPushesInProgress() throws {
+        model.fileTransfers.availableCapacity = { _ in 150 }
+        let a = push(name: "a.bin", size: 100, id: "ra")
+        waitUntil("a active") { self.names().count == 2 }
+        let b = push(name: "b.bin", size: 100, id: "rb")
+        waitUntil("b refused") { done(b) != nil }
+        XCTAssertEqual(done(b)?.message, "Not enough space", "100 of 150 bytes are promised to a.bin")
+        let small = push(name: "c.bin", size: 50, id: "rc")
+        small.feed(Data(count: 50))
+        waitUntil("c fits") { done(small)?.ok == true }
+        a.feed(Data(count: 100))
+        waitUntil("a done") { done(a)?.ok == true }
+        waitUntil("reservation released") { self.transfer("ra/0")?.state.isFinished == true }
+        let d = push(name: "d.bin", size: 100, id: "rd")
+        d.feed(Data(count: 100))
+        waitUntil("d accepted once a.bin ended") { done(d)?.ok == true }
+    }
+
+    func testUnknownCapacityAllowsPush() throws {
+        model.fileTransfers.availableCapacity = { _ in nil }
+        let ch = push(name: "u.bin", size: 5)
+        ch.feed(Data(count: 5))
+        waitUntil("ok") { done(ch)?.ok == true }
+    }
+
+    func testCapacityIsReadFresh() throws {
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        XCTAssertNotNil(FileTransferManager.importantUsageCapacity(downloads))
+    }
+
+    func testMacCancelNotifiesPhoneOnlyIfCancelled() throws {
+        _ = connectPhone()
+        var told: [String] = []
+        model.fileTransfers.onCancelledByMac = { told.append($0.id) }
+        // Queued offer: cancelled at once, phone told.
+        let src = try tempFile("a.txt", Data("hi".utf8))
+        model.sendFiles([src], to: "p1")
+        let queued = try XCTUnwrap(model.transfers.first).id
+        model.cancelTransfer(queued)
+        XCTAssertEqual(told, [queued])
+        // Running push: told once it has ended cancelled.
+        let ch = push(name: "r.bin", size: 1000, id: "run")
+        ch.feed(Data(count: 10))
+        waitUntil("active") { self.transfer("run/0")?.transferred == 10 }
+        model.cancelTransfer("run/0")
+        waitUntil("cancelled") { self.transfer("run/0")?.state == .cancelled }
+        XCTAssertEqual(told, [queued, "run/0"])
+        // Cancel racing completion: whatever wins, the phone is told iff the row ended cancelled.
+        for i in 0..<20 {
+            let id = "race\(i)"
+            let r = push(name: "race.bin", size: 3, id: id)
+            r.feed(Data([1, 2, 3]))
+            model.cancelTransfer("\(id)/0")
+            waitUntil("ended") { self.transfer("\(id)/0")?.state.isFinished == true && r.cancelled }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertEqual(told.contains("\(id)/0"), transfer("\(id)/0")?.state == .cancelled, id)
+            if case .done = transfer("\(id)/0")?.state { XCTAssertEqual(done(r)?.ok, true) }
+        }
+    }
+
+    func testFoldersAreSkippedWithStatus() throws {
+        _ = connectPhone()
+        let folder = root.appendingPathComponent("src/folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = try tempFile("a.txt", Data("hi".utf8))
+        model.sendFiles([folder, file], to: "p1")
+        XCTAssertEqual(model.transfers.map(\.name), ["a.txt"])
+        XCTAssertEqual(model.commandStatus, "Skipped 1 folder (send files, not folders)")
+        model.sendFiles([folder, folder], to: "p1")
+        XCTAssertEqual(model.transfers.count, 1)
+        XCTAssertEqual(model.commandStatus, "Skipped 2 folders (send files, not folders)")
+    }
+
     func testFileTransferIdIsOfferAndIndex() {
         let t = FileTransfer(offerID: "abc", index: 2, name: "n", size: 1, direction: .toMac, phoneID: "p")
         XCTAssertEqual(t.id, "abc/2")

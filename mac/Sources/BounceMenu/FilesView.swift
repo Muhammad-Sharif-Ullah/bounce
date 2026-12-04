@@ -38,6 +38,8 @@ struct FilesView: View {
     let defaultPhoneID: String?
     /// Colour tags when several phones are known.
     let tag: (String) -> PhoneTag?
+    /// Short feedback, e.g. "Skipped 1 folder (send files, not folders)".
+    var status: String? = nil
     let onSend: ([URL], String) -> Void
     let onCancel: (String) -> Void
     let onClear: () -> Void
@@ -58,6 +60,15 @@ struct FilesView: View {
             dropZone
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
+            if let status {
+                Text(status)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 5)
+            }
             HStack(spacing: 6) {
                 Text("Transfers")
                     .font(.system(size: 11, weight: .semibold))

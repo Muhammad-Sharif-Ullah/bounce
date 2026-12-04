@@ -147,13 +147,18 @@ public final class BounceModel: ObservableObject {
             statusText = "Error"
             return
         }
+        // Part files left by a crash (not by transfers started from now on).
+        let launched = Date()
+        let files = fileTransfers
+        DispatchQueue.global(qos: .utility).async { files.sweepStaleParts(createdBefore: launched) }
         server.start()
         discovery?.start()
     }
 
     public func stop() {
         endPairing(failure: nil)
-        fileTransfers.cancelAll(fingerprint: nil)
+        // Synchronous: on quit the process may exit before any async cleanup runs.
+        fileTransfers.cancelAll(fingerprint: nil, synchronously: true)
         server?.stop()
         discovery?.stop()
         isListening = false
@@ -664,6 +669,10 @@ public final class BounceModel: ObservableObject {
     private func wireFiles() {
         fileTransfers.onChange = { [weak self] list in self?.transfers = list }
         fileTransfers.onReceived = { [weak self] transfer in self?.onFileReceived?(transfer) }
+        fileTransfers.onCancelledByMac = { [weak self] row in
+            guard let self, let connection = self.connectionByPhone[row.phoneID] else { return }
+            self.server?.send(BounceMessage(type: "file_cancel", id: row.offerID, index: row.index), to: connection)
+        }
     }
 
     /// Takes over a trusted file connection (`file_push` / `file_fetch`). Internal for tests.
@@ -690,19 +699,19 @@ public final class BounceModel: ObservableObject {
             showCommandStatus("\(phone(phoneID)?.name ?? "Phone") is not connected")
             return
         }
-        guard let offer = fileTransfers.makeOffer(urls: urls, phoneID: phoneID, fingerprint: fp) else {
+        let (offer, folders) = fileTransfers.makeOffer(urls: urls, phoneID: phoneID, fingerprint: fp)
+        if folders > 0 {
+            showCommandStatus("Skipped \(folders) folder\(folders == 1 ? "" : "s") (send files, not folders)")
+        } else if offer == nil {
             showCommandStatus("Only files can be sent")
-            return
         }
-        server?.send(offer, to: connection)
+        if let offer { server?.send(offer, to: connection) }
     }
 
-    /// Cancels a transfer: tells the phone with `file_cancel` and closes its file connection.
+    /// Cancels a transfer and closes its file connection. The phone is told with `file_cancel`
+    /// only if the transfer really ended cancelled (see `onCancelledByMac`).
     public func cancelTransfer(_ id: String) {
-        guard let row = fileTransfers.cancel(id) else { return }
-        if let connection = connectionByPhone[row.phoneID] {
-            server?.send(BounceMessage(type: "file_cancel", id: row.offerID, index: row.index), to: connection)
-        }
+        fileTransfers.cancel(id)
     }
 
     /// Removes finished, failed and cancelled rows from `transfers`.

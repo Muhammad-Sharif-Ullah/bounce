@@ -82,6 +82,9 @@ final class FileTransferManager {
     var onChange: (([FileTransfer]) -> Void)?
     /// Main queue, once per file saved on the Mac.
     var onReceived: ((FileTransfer) -> Void)?
+    /// Main queue, when a transfer the Mac cancelled (`cancel(_:)`) really ended cancelled, so the
+    /// phone can be told with `file_cancel`. Not fired if it finished first.
+    var onCancelledByMac: ((FileTransfer) -> Void)?
 
     let folder: DownloadFolder
     var offerLifetime: TimeInterval = 600
@@ -103,6 +106,8 @@ final class FileTransferManager {
     private var offers: [String: Offer] = [:]
     private var jobs: [String: TransferJob] = [:]
     private var connectionsByPeer: [Data: Int] = [:]
+    /// Transfers the Mac asked to cancel, until their job ends.
+    private var macCancels: Set<String> = []
 
     init(folder: URL) {
         self.folder = DownloadFolder(url: folder)
@@ -113,9 +118,46 @@ final class FileTransferManager {
             .appendingPathComponent("Bounce", isDirectory: true)
     }
 
+    /// Read from a fresh URL each time: resource values are cached per URL instance.
     static func importantUsageCapacity(_ url: URL) -> Int64? {
-        try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        var fresh = URL(fileURLWithPath: url.path, isDirectory: true)
+        fresh.removeAllCachedResourceValues()
+        return try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
             .volumeAvailableCapacityForImportantUsage
+    }
+
+    /// Bytes still to arrive for every push in progress: space already promised to them.
+    private var reservedBytes: Int64 {
+        transfers.reduce(0) { sum, t in
+            guard t.direction == .toMac, jobs[t.id] != nil else { return sum }
+            return sum + max(0, t.size - t.transferred)
+        }
+    }
+
+    /// Hidden part files are `.<final name>.<8 lowercase hex>.part` (see `PartFile`).
+    static func isPartFileName(_ name: String) -> Bool {
+        name.range(of: #"^\..+\.[0-9a-f]{8}\.part$"#, options: .regularExpression) != nil
+    }
+
+    /// Deletes part files left by a crash: only regular files matching our exact hidden pattern,
+    /// created before `date` (so a transfer started since is never touched). Placeholders and
+    /// everything else stay: they cannot be told apart from the user's own files.
+    @discardableResult
+    func sweepStaleParts(createdBefore date: Date) -> [String] {
+        let dir = folder.url
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else { return [] }
+        var removed: [String] = []
+        for name in names where Self.isPartFileName(name) {
+            let path = dir.appendingPathComponent(name).path
+            var st = stat()
+            guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { continue }
+            let born = Date(timeIntervalSince1970: TimeInterval(st.st_birthtimespec.tv_sec)
+                            + TimeInterval(st.st_birthtimespec.tv_nsec) / 1e9)
+            guard born < date, unlink(path) == 0 else { continue }
+            removed.append(name)
+        }
+        if !removed.isEmpty { NSLog("Bounce: removed %d stale part file(s)", removed.count) }
+        return removed
     }
 
     func activeConnections(for fingerprint: Data) -> Int { connectionsByPeer[fingerprint] ?? 0 }
@@ -151,7 +193,7 @@ final class FileTransferManager {
         let row = FileTransfer(offerID: offerID, index: index, name: name, size: size, direction: .toMac,
                                phoneID: phoneID, state: .active, startedAt: now())
         let job = ReceiveJob(id: id, channel: channel, size: size, rawName: h.name ?? "file", folder: folder,
-                             capacity: availableCapacity, idleTimeout: idleTimeout)
+                             capacity: availableCapacity, reserved: reservedBytes, idleTimeout: idleTimeout)
         start(job, row: row)
     }
 
@@ -195,6 +237,7 @@ final class FileTransferManager {
     private func ended(_ job: TransferJob, state: FileTransfer.State, bytes: Int64) {
         guard jobs[job.id] === job else { return }
         jobs[job.id] = nil
+        let macCancelled = macCancels.remove(job.id) != nil
         let fp = job.channel.peer.fingerprint
         let left = (connectionsByPeer[fp] ?? 1) - 1
         connectionsByPeer[fp] = left > 0 ? left : nil
@@ -203,8 +246,12 @@ final class FileTransferManager {
             $0.state = state
             if case .done(let url?) = state { $0.name = url.lastPathComponent }   // e.g. "name (1).ext"
         }
-        if case .done = state, let row = transfers.first(where: { $0.id == job.id }), row.direction == .toMac {
+        guard let row = transfers.first(where: { $0.id == job.id }) else { return }
+        if case .done = state, row.direction == .toMac {
             onReceived?(row)
+        }
+        if state == .cancelled, macCancelled {
+            onCancelledByMac?(row)
         }
     }
 
@@ -212,19 +259,23 @@ final class FileTransferManager {
 
     /// Builds a `file_offer` for the regular files in `urls`, adds them as queued rows and keeps
     /// the URLs for a `file_fetch` from the phone with `fingerprint`. Nil if there is nothing to send.
-    func makeOffer(urls: [URL], phoneID: String, fingerprint: Data) -> BounceMessage? {
+    func makeOffer(urls: [URL], phoneID: String, fingerprint: Data) -> (offer: BounceMessage?, skippedFolders: Int) {
         var entries: [FileEntry] = []
         var files: [Int: OfferedFile] = [:]
+        var folders = 0
         for url in urls {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true else { continue }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]),
+                  values.isRegularFile == true else {
+                if (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { folders += 1 }
+                continue
+            }
             let size = Int64(values.fileSize ?? 0)
             let index = entries.count
             let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             entries.append(FileEntry(index: index, name: url.lastPathComponent, size: size, mime: mime))
             files[index] = OfferedFile(url: url, size: size)
         }
-        guard !entries.isEmpty else { return nil }
+        guard !entries.isEmpty else { return (nil, folders) }
         let offerID = UUID().uuidString.lowercased()
         offers[offerID] = Offer(fingerprint: fingerprint, phoneID: phoneID,
                                 expires: now().addingTimeInterval(offerLifetime), files: files)
@@ -235,7 +286,7 @@ final class FileTransferManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + offerLifetime) { [weak self] in
             self?.expire(offerID)
         }
-        return BounceMessage(type: "file_offer", id: offerID, files: entries)
+        return (BounceMessage(type: "file_offer", id: offerID, files: entries), folders)
     }
 
     private func expire(_ offerID: String) {
@@ -247,13 +298,14 @@ final class FileTransferManager {
 
     // MARK: - Cancel
 
-    /// Cancels on the Mac. Returns the transfer (so the caller can tell the phone), or nil if
-    /// there was nothing to cancel.
-    @discardableResult
-    func cancel(_ id: String) -> FileTransfer? {
-        guard let row = transfers.first(where: { $0.id == id }), !row.state.isFinished else { return nil }
+    /// Cancels on the Mac. A queued offer is cancelled at once; a running job ends through its
+    /// own exit, so a transfer that finished first stays done. `onCancelledByMac` fires only for
+    /// a transfer that really ended cancelled.
+    func cancel(_ id: String) {
+        guard let row = transfers.first(where: { $0.id == id }), !row.state.isFinished else { return }
+        if jobs[id] != nil { macCancels.insert(id) }
         stop(id, row: row)
-        return row
+        if jobs[id] == nil { onCancelledByMac?(transfers.first { $0.id == id } ?? row) }
     }
 
     /// `file_cancel` from the phone with `fingerprint`; a nil index cancels the whole offer.
@@ -270,9 +322,11 @@ final class FileTransferManager {
     }
 
     /// Cancels every transfer of the phone with `fingerprint`, or all of them when nil.
-    func cancelAll(fingerprint: Data?) {
-        for (id, job) in jobs where fingerprint == nil || job.channel.peer.fingerprint == fingerprint {
-            if let row = transfers.first(where: { $0.id == id }) { stop(id, row: row) }
+    /// `synchronously`: each job's part file is gone when this returns (quit). Safe from main:
+    /// job queues never wait on the main queue.
+    func cancelAll(fingerprint: Data?, synchronously: Bool = false) {
+        for (_, job) in jobs where fingerprint == nil || job.channel.peer.fingerprint == fingerprint {
+            if synchronously { job.cancelNow() } else { job.cancel() }
         }
         for (offerID, offer) in offers where fingerprint == nil || offer.fingerprint == fingerprint {
             offers[offerID] = nil
@@ -284,8 +338,7 @@ final class FileTransferManager {
 
     private func stop(_ id: String, row: FileTransfer) {
         if let job = jobs[id] {
-            job.cancel()   // reports .cancelled through onEnd
-            update(id) { $0.state = .cancelled }
+            job.cancel()   // the job's single exit reports the final state through onEnd
         } else {
             offers[row.offerID]?.files[row.index] = nil
             if offers[row.offerID]?.files.isEmpty == true { offers[row.offerID] = nil }
@@ -395,6 +448,12 @@ class TransferJob {
         queue.async { self.finish(.cancelled, reply: nil) }
     }
 
+    /// Cancels and cleans up before returning (used on quit, when async work may never run).
+    /// Never call from `queue`. Job queues never sync to main, so calling from main cannot deadlock.
+    func cancelNow() {
+        queue.sync { self.finish(.cancelled, reply: nil) }
+    }
+
     func touch() { lastActivity = .now() }
 
     /// At most 10 progress reports per second.
@@ -437,10 +496,13 @@ final class ReceiveJob: TransferJob {
     private let rawName: String
     private let folder: DownloadFolder
     private let capacity: (URL) -> Int64?
+    /// Space promised to other pushes in progress when this one was admitted.
+    private let reserved: Int64
     private var part: PartFile?
 
     init(id: String, channel: FileChannel, size: Int64, rawName: String, folder: DownloadFolder,
-         capacity: @escaping (URL) -> Int64?, idleTimeout: TimeInterval) {
+         capacity: @escaping (URL) -> Int64?, reserved: Int64, idleTimeout: TimeInterval) {
+        self.reserved = reserved
         self.size = size
         self.rawName = rawName
         self.folder = folder
@@ -455,9 +517,13 @@ final class ReceiveJob: TransferJob {
             fail("Cannot save file")
             return
         }
-        if let free = capacity(folder.url), free < size {
-            fail("Not enough space")
-            return
+        if let free = capacity(folder.url) {
+            if free - reserved < size {
+                fail("Not enough space")
+                return
+            }
+        } else {
+            NSLog("Bounce: free space unknown for %@; accepting %lld bytes", folder.url.path, size)
         }
         let target: URL
         do {
