@@ -13,3 +13,8 @@ android/.kotlin/
 # Tooling
 *.log
 .idea/
+
+# Agent scratch
+.claude/
+.superpowers/
+scripts/.sim-identity/
