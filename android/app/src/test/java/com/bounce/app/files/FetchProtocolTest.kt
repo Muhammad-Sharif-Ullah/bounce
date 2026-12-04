@@ -173,6 +173,21 @@ class FetchProtocolTest {
         assertEquals("Not enough space", done.getString("message"))
     }
 
+    @Test fun sinkCrashStillRepliesFileDone() {
+        val reply = AtomicReference<String?>()
+        val sink = object : FetchSink {
+            override fun open(size: Long): OutputStream = throw SecurityException("denied")
+            override fun commit() {}
+            override fun discard() {}
+        }
+        serve(10, payload(10), reply = reply).use { mac ->
+            val outcome = mac.connect().use { FetchProtocol("o", 0).run(it.getInputStream(), it.getOutputStream(), sink) }
+            mac.join()
+            assertEquals(Outcome.Failed("Cannot save file"), outcome)
+        }
+        assertEquals("Cannot save file", JSONObject(reply.get()!!).getString("message"))
+    }
+
     @Test fun cancelMidStream() {
         val sink = Sink()
         val cancel = Cancellation()

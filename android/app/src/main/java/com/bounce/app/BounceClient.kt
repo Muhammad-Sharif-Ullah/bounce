@@ -32,6 +32,10 @@ class BounceClient(
         fun onStatus(text: String, connected: Boolean, host: String, transport: String)
         fun onLog(line: String)
         fun onCommand(action: String, key: String?, text: String?, number: String?)
+        /** A `file_offer` from the connected Mac. Called on the reader thread: don't block. */
+        fun onFileOffer(message: JSONObject) {}
+        /** The Mac's `file_cancel` for one file (a push of ours or a file it offered). */
+        fun onFileCancel(id: String, index: Int) {}
     }
 
     private data class Target(val host: String, val port: Int, val transport: String, val mac: PairedMac)
@@ -43,6 +47,8 @@ class BounceClient(
     /** The raw socket of an attempt still connecting or handshaking, so [stop] can abort it. */
     @Volatile private var connecting: Socket? = null
     @Volatile private var disconnected = true
+    /** The Mac of the current established link; file connections go to the same host and pin. */
+    @Volatile private var linked: Target? = null
     /** Set by [pump] once the current link proved itself; read by [loop] however pump ended. */
     @Volatile private var linkEstablished = false
     private var thread: Thread? = null
@@ -90,6 +96,21 @@ class BounceClient(
             listener.onLog("Dropped an oversized message")
         }
     }
+
+    /**
+     * A new pinned mutual-TLS socket to the Mac this client is connected to (same host, port and
+     * fingerprint), for one file transfer; null if no link is established. Blocks: call off main.
+     * Throws [Tls.ConnectFailure] or a TLS error if the Mac can't be reached.
+     */
+    fun openFileSocket(): SSLSocket? {
+        val target = linked ?: return null
+        if (disconnected) return null
+        val pin = fromHex(target.mac.fingerprint) ?: return null
+        return Tls.socket(target.host, target.port, pinned = pin, timeoutMs = FILE_CONNECT_TIMEOUT_MS)
+    }
+
+    /** The connected Mac's name (or host), null when not connected. */
+    fun connectedMacName(): String? = linked?.let { t -> t.mac.name.ifBlank { t.host } }
 
     fun sendTestAlert() {
         send(CallEvent("ringing", "+15550109999").json())
@@ -194,6 +215,7 @@ class BounceClient(
         try {
             exchange(target, connection, writer, heard)
         } finally {
+            linked = null
             // Unblock the reader at once if the exchange ended by an exception.
             try { connection.close() } catch (_: Exception) {}
             readerThread.join(500)
@@ -215,6 +237,7 @@ class BounceClient(
             if (!established && (heard.get() || now - opened >= ESTABLISHED_MS)) {
                 established = true
                 linkEstablished = true
+                linked = target
                 prefs.pairedMacs().touch(target.mac.fingerprint, target.host)
                 if (target.transport == "usb") prefs.usbFingerprint = target.mac.fingerprint
                 val label = target.mac.name.ifBlank { target.host }
@@ -304,6 +327,12 @@ class BounceClient(
                 message.optString("text"),
                 null
             )
+            "file_offer" -> listener.onFileOffer(message)
+            "file_cancel" -> {
+                val id = message.optString("id")
+                val index = message.optInt("index", -1)
+                if (id.isNotEmpty() && index >= 0) listener.onFileCancel(id, index)
+            }
             else -> Unit
         }
     }
@@ -317,6 +346,7 @@ class BounceClient(
     /** Closes the current link. Never touches the outbound queue. */
     private fun closeQuietly() {
         disconnected = true
+        linked = null
         try {
             socket?.close()
         } catch (_: Exception) {
@@ -349,6 +379,7 @@ class BounceClient(
         const val NOT_PAIRED = "Not paired — pair with your Mac"
         private const val TAG = "BounceClient"
         private const val ESTABLISHED_MS = 5_000L
+        private const val FILE_CONNECT_TIMEOUT_MS = 5_000
         private const val MIN_BACKOFF_MS = 2_000L
         private const val MAX_BACKOFF_MS = 30_000L
     }

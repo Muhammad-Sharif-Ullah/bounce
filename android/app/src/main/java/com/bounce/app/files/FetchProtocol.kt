@@ -79,7 +79,7 @@ class FetchProtocol(val id: String, val index: Int) {
                 sink.open(size)
             } catch (e: Refused) {
                 return refuse(e.message ?: "Cannot save file")
-            } catch (_: IOException) {
+            } catch (_: Exception) {
                 return refuse("Cannot save file")
             }
 
