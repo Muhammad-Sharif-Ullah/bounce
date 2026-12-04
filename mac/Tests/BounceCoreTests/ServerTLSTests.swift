@@ -234,6 +234,81 @@ final class ServerTLSTests: XCTestCase {
         wait(for: [closed], timeout: 2)
     }
 
+    func testOversizedUnterminatedLineClosesTrustedClient() throws {
+        trustClient()
+        let gotHello = expectation(description: "hello")
+        server.onMessage = { m, _ in if m.type == "hello" { gotHello.fulfill() } }
+        startServer()
+
+        let c = try tlsClient(identity: clientIdentity)
+        send("{\"v\":2,\"type\":\"hello\"}\n", on: c)
+        wait(for: [gotHello], timeout: 3)
+        let closed = closedExpectation(c, "oversized line")
+        c.send(content: Data(repeating: 0x41, count: 300 * 1024), completion: .contentProcessed { _ in })
+        wait(for: [closed], timeout: 3)
+    }
+
+    func testLineFramerSignalsOverflow() {
+        var f = LineFramer(maxLineLength: 8)
+        XCTAssertEqual(f.append(Data("abc\n".utf8)), ["abc"])
+        XCTAssertFalse(f.overflowed)
+        XCTAssertEqual(f.append(Data("0123456789".utf8)), [])
+        XCTAssertTrue(f.overflowed)
+        // Once overflowed, the tail of the broken line never comes through as a line.
+        XCTAssertEqual(f.append(Data("tail\nnext\n".utf8)), [])
+
+        var g = LineFramer(maxLineLength: 8)
+        XCTAssertEqual(g.append(Data("0123456789\nok\n".utf8)), [])
+        XCTAssertTrue(g.overflowed)
+    }
+
+    func testPairingOnlyConnectionHasLifetimeCap() throws {
+        server.pairingOpen = { true }
+        server.pairingOnlyLifetime = 0.5
+        let gotPair = expectation(description: "pair")
+        server.onMessage = { m, _ in if m.type == "pair" { gotPair.fulfill() } }
+        startServer()
+
+        let c = try tlsClient(identity: clientIdentity)
+        send("{\"v\":2,\"type\":\"pair\",\"mode\":\"code\"}\n", on: c)
+        wait(for: [gotPair], timeout: 3)
+        let closed = closedExpectation(c, "pairing-only lifetime")
+        wait(for: [closed], timeout: 3)
+    }
+
+    func testClosePairingOnlyKeepsTrusted() throws {
+        trustClient()
+        let stranger = try DeviceIdentity.loadOrCreate(directory: root.appendingPathComponent("stranger"),
+                                                       commonName: "Stranger")
+        server.pairingOpen = { true }
+        let gotHello = expectation(description: "hello")
+        let gotPair = expectation(description: "pair")
+        server.onMessage = { m, _ in
+            if m.type == "hello" { gotHello.fulfill() }
+            if m.type == "pair" { gotPair.fulfill() }
+        }
+        startServer()
+
+        let trusted = try tlsClient(identity: clientIdentity)
+        send("{\"v\":2,\"type\":\"hello\"}\n", on: trusted)
+        let pairing = try tlsClient(identity: stranger)
+        send("{\"v\":2,\"type\":\"pair\",\"mode\":\"code\"}\n", on: pairing)
+        wait(for: [gotHello, gotPair], timeout: 3)
+
+        let pairingClosed = closedExpectation(pairing, "closePairingOnly")
+        let trustedClosed = closedExpectation(trusted, "trusted stays open")
+        trustedClosed.isInverted = true
+        server.closePairingOnly()
+        wait(for: [pairingClosed], timeout: 3)
+        wait(for: [trustedClosed], timeout: 0.5)
+
+        // The trusted connection still delivers messages.
+        let gotBattery = expectation(description: "battery")
+        server.onMessage = { m, _ in if m.type == "battery" { gotBattery.fulfill() } }
+        send("{\"v\":2,\"type\":\"battery\",\"battery\":50}\n", on: trusted)
+        wait(for: [gotBattery], timeout: 3)
+    }
+
     func testDiscoveryReplyCarriesFingerprintPrefix() {
         let fp = Data((0..<32).map { UInt8($0) })
         XCTAssertEqual(DiscoveryResponder.reply(tcpPort: 8765, fingerprintPrefix: Pairing.hexPrefix(fp)),

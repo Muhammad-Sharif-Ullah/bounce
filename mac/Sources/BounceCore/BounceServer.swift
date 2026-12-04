@@ -21,6 +21,9 @@ public final class BounceServer {
     public var onError: ((String) -> Void)?
     /// Asked on the server queue during each TLS handshake. Set it before `start()`.
     public var pairingOpen: () -> Bool = { false }
+    /// A pairing-only connection is closed this long after its handshake, whatever it does.
+    /// Matches the 120 s pairing window; tests shorten it. Set it before `start()`.
+    var pairingOnlyLifetime: TimeInterval = 120
 
     public let port: UInt16
     private let identity: DeviceIdentity
@@ -41,7 +44,7 @@ public final class BounceServer {
         let connection: NWConnection
         let peer: Peer
         let pairingOnly: Bool
-        var framer = LineFramer()
+        var framer = LineFramer(maxLineLength: BounceServer.receiveSize)
         /// Bytes before the first newline; the first line decides between JSON lines and a file.
         var head = Data()
         var sawFirstLine = false
@@ -145,6 +148,16 @@ public final class BounceServer {
         }
     }
 
+    /// Closes every pairing-only connection (called when the pairing window closes).
+    public func closePairingOnly() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            for client in self.clients.values where client.pairingOnly {
+                self.drop(client)
+            }
+        }
+    }
+
     // MARK: - TLS
 
     private func tlsOptions() throws -> NWProtocolTLS.Options {
@@ -232,7 +245,16 @@ public final class BounceServer {
                 break
             }
         }
-        if !pairingOnly { notifyClients(trustedCount) }
+        if pairingOnly {
+            // Strangers admitted during the pairing window must not linger: the model never
+            // learns their peer.id unless they send `pair`, so the server enforces the cap.
+            queue.asyncAfter(deadline: .now() + pairingOnlyLifetime) { [weak self] in
+                guard let self, let client = self.clients[id] else { return }
+                self.drop(client)
+            }
+        } else {
+            notifyClients(trustedCount)
+        }
         NSLog("Bounce: %@ client %@ connected from %@",
               pairingOnly ? "pairing-only" : "trusted", Pairing.hexPrefix(fingerprint), peer.host)
         receive(on: client)
@@ -277,6 +299,12 @@ public final class BounceServer {
         if rest.isEmpty { return true }
         for line in client.framer.append(rest) {
             if !handle(line: line, from: client) { return false }
+        }
+        if client.framer.overflowed {
+            NSLog("Bounce: closing %@ after a line over %d bytes",
+                  Pairing.hexPrefix(client.peer.fingerprint), Self.receiveSize)
+            drop(client)
+            return false
         }
         return true
     }

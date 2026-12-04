@@ -140,16 +140,27 @@ public struct FileEntry: Codable, Equatable, Sendable {
 }
 
 /// Splits a byte stream into newline-delimited JSON strings.
+///
+/// A line longer than `maxLineLength` bytes (terminated or not) sets `overflowed`. The framer then
+/// discards its buffer and returns no further lines, so the caller should close the connection.
 public struct LineFramer {
     private var buffer = Data()
-    private let maxBuffer = 1_000_000
+    public let maxLineLength: Int
+    public private(set) var overflowed = false
 
-    public init() {}
+    public init(maxLineLength: Int = 1_000_000) {
+        self.maxLineLength = maxLineLength
+    }
 
+    /// Returns the complete lines in `data`. Lines that precede an overflow are still returned.
     public mutating func append(_ data: Data) -> [String] {
+        guard !overflowed else { return [] }
         buffer.append(data)
         var lines: [String] = []
         while let newline = buffer.firstIndex(of: 0x0A) {
+            if buffer.distance(from: buffer.startIndex, to: newline) > maxLineLength {
+                return overflow(lines)
+            }
             let lineData = buffer[buffer.startIndex..<newline]
             var line = String(decoding: lineData, as: UTF8.self)
             if line.hasSuffix("\r") { line.removeLast() }
@@ -158,7 +169,13 @@ public struct LineFramer {
             }
             buffer.removeSubrange(buffer.startIndex...newline)
         }
-        if buffer.count > maxBuffer { buffer.removeAll(keepingCapacity: false) }
+        if buffer.count > maxLineLength { return overflow(lines) }
+        return lines
+    }
+
+    private mutating func overflow(_ lines: [String]) -> [String] {
+        overflowed = true
+        buffer = Data()
         return lines
     }
 }
