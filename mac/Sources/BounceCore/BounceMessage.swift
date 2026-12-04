@@ -1,6 +1,6 @@
 import Foundation
 
-/// State of a phone call as reported by the Android bridge.
+/// State of a phone call as reported by the Bounce Android app.
 public enum CallState: String, Codable, Sendable {
     case ringing
     case answered
@@ -9,7 +9,7 @@ public enum CallState: String, Codable, Sendable {
 }
 
 /// A single newline-delimited JSON message on the bridge protocol.
-public struct BridgeMessage: Codable, Sendable {
+public struct BounceMessage: Codable, Sendable {
     public var v: Int?
     public var type: String
     public var state: CallState?
@@ -32,6 +32,11 @@ public struct BridgeMessage: Codable, Sendable {
     public var canReply: Bool?
     public var icon: String?
     public var photo: String?
+    /// Stable per-phone id sent in `hello` (Android's ANDROID_ID).
+    public var deviceId: String?
+    /// Battery percent 0–100, in `hello` and `battery` messages.
+    public var battery: Int?
+    public var charging: Bool?
 
     public init(
         v: Int? = 1,
@@ -55,7 +60,10 @@ public struct BridgeMessage: Codable, Sendable {
         message: String? = nil,
         canReply: Bool? = nil,
         icon: String? = nil,
-        photo: String? = nil
+        photo: String? = nil,
+        deviceId: String? = nil,
+        battery: Int? = nil,
+        charging: Bool? = nil
     ) {
         self.v = v
         self.type = type
@@ -79,6 +87,9 @@ public struct BridgeMessage: Codable, Sendable {
         self.canReply = canReply
         self.icon = icon
         self.photo = photo
+        self.deviceId = deviceId
+        self.battery = battery
+        self.charging = charging
     }
 
     public func encodedLine() -> Data {
@@ -114,9 +125,12 @@ public struct LineFramer {
 }
 
 public struct Peer: Sendable, Hashable {
+    /// Unique per TCP connection, so two USB phones (both loopback) stay apart.
+    public let id: UUID
     public let host: String
 
-    public init(host: String) {
+    public init(id: UUID = UUID(), host: String) {
+        self.id = id
         self.host = host
     }
 
@@ -139,6 +153,33 @@ public struct DeviceInfo: Sendable, Equatable {
     }
 }
 
+/// A phone known to this Mac. `id` is stable across reconnects.
+public struct Phone: Identifiable, Sendable, Equatable {
+    public let id: String
+    public var name: String
+    public var android: String
+    public var transport: String
+    public var isConnected: Bool
+    public var connectedAt: Date
+    /// Index into the UI's phone colour palette, fixed per phone.
+    public var colorIndex: Int
+    public var battery: Int?
+    public var charging: Bool = false
+
+    public init(id: String, name: String, android: String, transport: String,
+                isConnected: Bool = true, connectedAt: Date = Date(), colorIndex: Int = 0) {
+        self.id = id
+        self.name = name
+        self.android = android
+        self.transport = transport
+        self.isConnected = isConnected
+        self.connectedAt = connectedAt
+        self.colorIndex = colorIndex
+    }
+
+    public var info: DeviceInfo { DeviceInfo(name: name, android: android, transport: transport) }
+}
+
 public struct CallRecord: Identifiable, Sendable, Equatable {
     public let id: UUID
     public var number: String
@@ -148,6 +189,8 @@ public struct CallRecord: Identifiable, Sendable, Equatable {
     public var endedAt: Date?
     public var duration: Int?
     public var device: String?
+    /// Stable id of the phone the call came from (see `Phone.id`).
+    public var phoneID: String?
     public var transport: String
     public var photo: Data?
 
@@ -160,6 +203,7 @@ public struct CallRecord: Identifiable, Sendable, Equatable {
         endedAt: Date? = nil,
         duration: Int? = nil,
         device: String? = nil,
+        phoneID: String? = nil,
         transport: String,
         photo: Data? = nil
     ) {
@@ -171,6 +215,7 @@ public struct CallRecord: Identifiable, Sendable, Equatable {
         self.endedAt = endedAt
         self.duration = duration
         self.device = device
+        self.phoneID = phoneID
         self.transport = transport
         self.photo = photo
     }

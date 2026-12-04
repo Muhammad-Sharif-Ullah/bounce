@@ -11,7 +11,7 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (!Prefs(context).autoStart) return
         try {
-            BridgeService.start(context)
+            BounceService.start(context)
         } catch (_: Exception) {
             // Some builders block background foreground-service starts; the
             // user can still open the app and tap Start bridge.

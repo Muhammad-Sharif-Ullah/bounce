@@ -70,7 +70,7 @@ class MainActivity : Activity() {
         buildUi()
 
         if (hasPhonePermission()) {
-            BridgeService.start(this)
+            BounceService.start(this)
         } else {
             requestPermissions(missingPermissions().toTypedArray(), REQUEST_PERMISSIONS)
         }
@@ -107,7 +107,7 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_PERMISSIONS) {
             if (hasPhonePermission()) {
-                BridgeService.start(this)
+                BounceService.start(this)
             } else {
                 toast("Phone permission is required to detect calls")
             }
@@ -239,7 +239,7 @@ class MainActivity : Activity() {
             startBridge()
         }
         stopButton = actionButton("Stop", COLOR_CARD, COLOR_TEXT) {
-            BridgeService.stop(this)
+            BounceService.stop(this)
             refresh()
         }
         row.addView(startButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -252,7 +252,7 @@ class MainActivity : Activity() {
     }
 
     private fun testButton(): Button = actionButton("Send test alert", COLOR_CARD, COLOR_TEXT) {
-        val service = BridgeService.instance
+        val service = BounceService.instance
         if (service == null) {
             toast("Start the bridge first")
         } else {
@@ -352,25 +352,25 @@ class MainActivity : Activity() {
         prefs.host = hostInput.text.toString()
         prefs.port = portInput.text.toString().toIntOrNull()?.coerceIn(1, 65535) ?: 8765
         portInput.setText(prefs.port.toString())
-        BridgeService.start(this)
+        BounceService.start(this)
         refresh()
     }
 
     private fun refresh() {
-        statusTitle.text = BridgeState.status
+        statusTitle.text = BounceState.status
         val parts = mutableListOf<String>()
-        parts += if (BridgeState.connected) "Mac ${BridgeState.host}" else "No Mac link"
-        parts += BridgeState.device
-        if (BridgeState.transport != "—") parts += BridgeState.transport.uppercase()
+        parts += if (BounceState.connected) "Mac ${BounceState.host}" else "No Mac link"
+        parts += BounceState.device
+        if (BounceState.transport != "—") parts += BounceState.transport.uppercase()
         statusDetail.text = parts.joinToString(" · ")
 
         (statusDot.background as? GradientDrawable)?.setColor(
-            if (BridgeState.connected) COLOR_ACCENT else COLOR_MUTED
+            if (BounceState.connected) COLOR_ACCENT else COLOR_MUTED
         )
 
-        startButton.isEnabled = !BridgeState.running
-        stopButton.isEnabled = BridgeState.running
-        logView.text = BridgeState.tail(12)
+        startButton.isEnabled = !BounceState.running
+        stopButton.isEnabled = BounceState.running
+        logView.text = BounceState.tail(12)
         permissionCard.visibility =
             if (missingPermissions().isEmpty()) View.GONE else View.VISIBLE
 

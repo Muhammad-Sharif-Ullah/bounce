@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  * Tries, in order: a manually configured host, USB (adb reverse maps the
  * phone's 127.0.0.1:8765 to the Mac), UDP discovery, and the last known host.
  */
-class BridgeClient(
+class BounceClient(
     private val context: Context,
     private val prefs: Prefs,
     private val listener: Listener
@@ -171,6 +171,11 @@ class BridgeClient(
         payload.put("device", "${Build.MANUFACTURER} ${Build.MODEL}".trim())
         payload.put("android", Build.VERSION.RELEASE)
         payload.put("transport", target.transport)
+        payload.put("deviceId", Battery.deviceId(context))
+        Battery.read(context)?.let {
+            payload.put("battery", it.level)
+            payload.put("charging", it.charging)
+        }
         payload.put("ts", System.currentTimeMillis() / 1000.0)
         return payload.toString()
     }

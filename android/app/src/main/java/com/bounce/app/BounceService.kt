@@ -14,7 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 
-class BridgeService : Service() {
+class BounceService : Service() {
     companion object {
         const val ACTION_START = "com.bounce.app.action.START"
         const val ACTION_STOP = "com.bounce.app.action.STOP"
@@ -22,11 +22,11 @@ class BridgeService : Service() {
         private const val NOTIFICATION_ID = 42
 
         @Volatile
-        var instance: BridgeService? = null
+        var instance: BounceService? = null
             private set
 
         fun start(context: Context) {
-            val intent = Intent(context, BridgeService::class.java).setAction(ACTION_START)
+            val intent = Intent(context, BounceService::class.java).setAction(ACTION_START)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
@@ -35,27 +35,37 @@ class BridgeService : Service() {
         }
 
         fun stop(context: Context) {
-            context.stopService(Intent(context, BridgeService::class.java))
+            context.stopService(Intent(context, BounceService::class.java))
         }
     }
 
     private lateinit var prefs: Prefs
-    private var client: BridgeClient? = null
+    private var client: BounceClient? = null
     private var monitor: CallMonitor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var watchdog: PendingIntent? = null
+    private var lastBattery: Battery.Reading? = null
+    private val batteryReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val reading = Battery.parse(intent) ?: return
+            if (reading == lastBattery) return
+            lastBattery = reading
+            if (BounceState.connected) client?.send(Battery.message(reading))
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         prefs = Prefs(this)
         createChannel()
-        BridgeState.running = true
-        BridgeState.status = "Starting…"
+        BounceState.running = true
+        BounceState.status = "Starting…"
         startForegroundCompat(notification("Starting…"))
         acquireLocks()
         scheduleWatchdog()
+        registerReceiver(batteryReceiver, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -74,6 +84,7 @@ class BridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        runCatching { unregisterReceiver(batteryReceiver) }
         cancelWatchdog()
         releaseLocks()
         NotificationRelayService.sink = null
@@ -81,9 +92,9 @@ class BridgeService : Service() {
         monitor = null
         client?.stop()
         client = null
-        BridgeState.running = false
-        BridgeState.connected = false
-        BridgeState.status = "Stopped"
+        BounceState.running = false
+        BounceState.connected = false
+        BounceState.status = "Stopped"
         stopForeground(STOP_FOREGROUND_REMOVE)
         instance = null
         super.onDestroy()
@@ -92,7 +103,7 @@ class BridgeService : Service() {
     fun sendTestAlert() {
         val current = client
         if (current == null) {
-            BridgeState.log("Start the bridge before sending a test")
+            BounceState.log("Start the bridge before sending a test")
             return
         }
         current.sendTestAlert()
@@ -102,20 +113,20 @@ class BridgeService : Service() {
 
     private fun startBridge() {
         if (client != null) return
-        BridgeState.running = true
-        BridgeState.log("Bridge service started")
+        BounceState.running = true
+        BounceState.log("Bridge service started")
 
-        val bridge = BridgeClient(this, prefs, object : BridgeClient.Listener {
+        val bridge = BounceClient(this, prefs, object : BounceClient.Listener {
             override fun onStatus(text: String, connected: Boolean, host: String, transport: String) {
-                BridgeState.status = text
-                BridgeState.connected = connected
-                BridgeState.host = host
-                BridgeState.transport = transport
+                BounceState.status = text
+                BounceState.connected = connected
+                BounceState.host = host
+                BounceState.transport = transport
                 updateNotification()
             }
 
             override fun onLog(line: String) {
-                BridgeState.log(line)
+                BounceState.log(line)
                 updateNotification()
             }
 
@@ -129,7 +140,7 @@ class BridgeService : Service() {
                     .put("ok", result == null)
                 result?.let { payload.put("message", it) }
                 client?.send(payload.toString())
-                BridgeState.log(
+                BounceState.log(
                     if (result == null) "Command $action ok" else "Command $action failed: $result"
                 )
             }
@@ -139,7 +150,7 @@ class BridgeService : Service() {
 
         NotificationRelayService.sink = { event ->
             bridge.send(event.json())
-            BridgeState.log("Notification ${event.app}: ${event.title}")
+            BounceState.log("Notification ${event.app}: ${event.title}")
         }
 
         val callMonitor = CallMonitor(this) { event -> bridge.send(event.json()) }
@@ -173,10 +184,10 @@ class BridgeService : Service() {
         monitor = null
         client?.stop()
         client = null
-        BridgeState.running = false
-        BridgeState.connected = false
-        BridgeState.status = "Stopped"
-        BridgeState.log("Bridge stopped")
+        BounceState.running = false
+        BounceState.connected = false
+        BounceState.status = "Stopped"
+        BounceState.log("Bridge stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -272,7 +283,7 @@ class BridgeService : Service() {
 
     private fun updateNotification() {
         val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, notification(BridgeState.status))
+        manager.notify(NOTIFICATION_ID, notification(BounceState.status))
     }
 
     private fun startForegroundCompat(notification: Notification) {

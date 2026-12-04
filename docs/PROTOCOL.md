@@ -25,10 +25,24 @@ seconds, optional).
 ### hello (phone → Mac, once per connection)
 
 ```json
-{"v":1,"type":"hello","device":"Google Pixel 9a","android":"15","transport":"usb","ts":1796288690.2}
+{"v":1,"type":"hello","device":"Google Pixel 9a","android":"15","transport":"usb","deviceId":"9774d56d682e549c","battery":82,"charging":false,"ts":1796288690.2}
 ```
 
 `transport` is `usb` or `wifi`.
+
+`deviceId` (optional) is a stable per-phone id (Android's `ANDROID_ID`). The
+Mac uses it to tell several connected phones apart and to send commands only
+to the phone an event came from. Without it the Mac falls back to `device`.
+
+`battery` (0–100) and `charging` are optional.
+
+### battery (phone → Mac)
+
+```json
+{"v":1,"type":"battery","battery":81,"charging":true,"ts":1796288750.0}
+```
+
+Sent whenever the level or charging state changes.
 
 ### call (phone → Mac)
 
@@ -107,7 +121,7 @@ Either side may send `{"type":"ping","ts":...}`. The receiver answers
 
 1. Android: send
    `{"v":1,"type":"sms","from":"+1...","body":"...","ts":...}`.
-2. Mac: add a `case "sms"` in `BridgeModel.ingest` and store it.
+2. Mac: add a `case "sms"` in `BounceModel.ingest` and store it.
 
 Notifications already cover most messaging apps, so a dedicated SMS event is
 only needed if you want messages without notifications.

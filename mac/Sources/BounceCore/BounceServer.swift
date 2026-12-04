@@ -1,10 +1,12 @@
 import Foundation
 import Network
 
-/// TCP server that accepts newline-delimited JSON from the Android bridge.
-public final class BridgeServer {
-    public var onEvent: ((BridgeMessage, Peer) -> Void)?
+/// TCP server that accepts newline-delimited JSON from the Bounce Android app.
+public final class BounceServer {
+    public var onEvent: ((BounceMessage, Peer) -> Void)?
     public var onClientsChanged: ((Int) -> Void)?
+    /// Fired on the main queue when a connection closes, with its `Peer.id`.
+    public var onDisconnected: ((UUID) -> Void)?
     public var onListening: ((UInt16) -> Void)?
     public var onError: ((String) -> Void)?
 
@@ -14,7 +16,7 @@ public final class BridgeServer {
     private var clients: [UUID: Client] = [:]
 
     private final class Client {
-        let id = UUID()
+        var id: UUID { peer.id }
         let connection: NWConnection
         let peer: Peer
         var framer = LineFramer()
@@ -78,13 +80,21 @@ public final class BridgeServer {
         }
     }
 
-    public func broadcast(_ message: BridgeMessage) {
+    public func broadcast(_ message: BounceMessage) {
         let data = message.encodedLine()
         queue.async { [weak self] in
             guard let self else { return }
             for client in self.clients.values {
                 client.connection.send(content: data, completion: .contentProcessed { _ in })
             }
+        }
+    }
+
+    /// Sends to one connection only, identified by `Peer.id`.
+    public func send(_ message: BounceMessage, to peerID: UUID) {
+        let data = message.encodedLine()
+        queue.async { [weak self] in
+            self?.clients[peerID]?.connection.send(content: data, completion: .contentProcessed { _ in })
         }
     }
 
@@ -129,11 +139,11 @@ public final class BridgeServer {
 
     private func handle(line: String, from client: Client) {
         guard let data = line.data(using: .utf8) else { return }
-        guard let message = try? JSONDecoder().decode(BridgeMessage.self, from: data) else {
+        guard let message = try? JSONDecoder().decode(BounceMessage.self, from: data) else {
             return
         }
         if message.type == "ping" {
-            let pong = BridgeMessage(type: "pong", ts: Date().timeIntervalSince1970)
+            let pong = BounceMessage(type: "pong", ts: Date().timeIntervalSince1970)
             client.connection.send(content: pong.encodedLine(), completion: .contentProcessed { _ in })
             return
         }
@@ -148,6 +158,10 @@ public final class BridgeServer {
         client.connection.cancel()
         NSLog("Bounce: client disconnected (%d left)", clients.count)
         notifyClients(clients.count)
+        let id = client.id
+        DispatchQueue.main.async { [weak self] in
+            self?.onDisconnected?(id)
+        }
     }
 
     // MARK: - Helpers

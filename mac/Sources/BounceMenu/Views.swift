@@ -10,6 +10,74 @@ private enum Theme {
     static let card = Color(nsColor: .controlBackgroundColor)
 }
 
+/// Fixed colour per phone, so the same phone looks the same everywhere.
+enum PhonePalette {
+    static let colors: [Color] = [
+        Color(red: 0.29, green: 0.85, blue: 0.51),
+        Color(red: 0.42, green: 0.68, blue: 1.0),
+        Color(red: 0.74, green: 0.52, blue: 0.98),
+        Color(red: 0.98, green: 0.62, blue: 0.30),
+        Color(red: 0.96, green: 0.45, blue: 0.68),
+        Color(red: 0.30, green: 0.82, blue: 0.86)
+    ]
+    static func color(_ index: Int) -> Color { colors[index % colors.count] }
+}
+
+/// Small coloured "● Pixel 9a" tag naming the phone an item came from.
+struct PhoneTag: View {
+    let name: String
+    let color: Color
+    var onDark = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(name)
+                .font(.system(size: 9, weight: .semibold))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .foregroundStyle(onDark ? Color.white.opacity(0.9) : color)
+        .background((onDark ? Color.white.opacity(0.16) : color.opacity(0.13)), in: Capsule())
+    }
+}
+
+/// Battery glyph + percent, red when low, green while charging.
+struct BatteryLabel: View {
+    let level: Int
+    let charging: Bool
+    var onDark = false
+
+    private var symbol: String {
+        if charging { return "battery.100.bolt" }
+        switch level {
+        case ..<13: return "battery.0"
+        case ..<38: return "battery.25"
+        case ..<63: return "battery.50"
+        case ..<88: return "battery.75"
+        default: return "battery.100"
+        }
+    }
+
+    private var tint: Color {
+        if charging { return Theme.green }
+        if level <= 15 { return Theme.red }
+        return onDark ? .white.opacity(0.85) : .secondary
+    }
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: symbol)
+                .font(.system(size: 10))
+            Text("\(level)%")
+                .font(.system(size: 9.5, weight: .medium).monospacedDigit())
+        }
+        .foregroundStyle(tint)
+        .help(charging ? "Charging · \(level)%" : "Battery \(level)%")
+    }
+}
+
 private let relativeFormatter: RelativeDateTimeFormatter = {
     let formatter = RelativeDateTimeFormatter()
     formatter.unitsStyle = .abbreviated
@@ -19,12 +87,14 @@ private let relativeFormatter: RelativeDateTimeFormatter = {
 // MARK: - Menu bar popover
 
 struct PopoverView: View {
-    @ObservedObject var model: BridgeModel
+    @ObservedObject var model: BounceModel
     var onQuit: () -> Void
 
     @State private var tab: Tab = .calls
     @State private var expandedNotifications: Set<UUID> = []
     @State private var replyDrafts: [UUID: String] = [:]
+    /// nil = all phones.
+    @State private var phoneFilter: String?
 
     private enum Tab: Hashable {
         case calls
@@ -35,7 +105,7 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if let call = model.activeCall {
+            ForEach(model.activeCalls) { call in
                 activeCallBanner(call)
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
@@ -99,10 +169,15 @@ struct PopoverView: View {
                     size: 32
                 )
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(ringing ? "Incoming call" : "On call")
-                        .font(.system(size: 10, weight: .bold))
-                        .tracking(0.8)
-                        .foregroundStyle(tint)
+                    HStack(spacing: 6) {
+                        Text(ringing ? "Incoming call" : "On call")
+                            .font(.system(size: 10, weight: .bold))
+                            .tracking(0.8)
+                            .foregroundStyle(tint)
+                        if showsPhoneTags, let tag = phoneTag(call.phoneID, fallback: call.device) {
+                            tag
+                        }
+                    }
                     Text(call.name ?? call.displayNumber)
                         .font(.system(size: 16, weight: .semibold, design: .rounded))
                         .lineLimit(1)
@@ -123,7 +198,7 @@ struct PopoverView: View {
                 .help("Copy number")
 
                 Button {
-                    model.hangUpCall()
+                    model.hangUp(call)
                 } label: {
                     Image(systemName: "phone.down.fill")
                         .font(.system(size: 12, weight: .semibold))
@@ -136,7 +211,7 @@ struct PopoverView: View {
 
                 if ringing {
                     Button {
-                        model.answerCall()
+                        model.answer(call)
                     } label: {
                         Image(systemName: "phone.fill")
                             .font(.system(size: 12, weight: .semibold))
@@ -177,28 +252,162 @@ struct PopoverView: View {
         }
     }
 
+    private var showsPhoneTags: Bool { model.phones.count > 1 }
+
+    private func phoneTag(_ id: String?, fallback: String?) -> PhoneTag? {
+        if let phone = model.phone(id) {
+            return PhoneTag(name: phone.name, color: PhonePalette.color(phone.colorIndex))
+        }
+        return fallback.map { PhoneTag(name: $0, color: .secondary) }
+    }
+
+    @ViewBuilder
     private var deviceRow: some View {
+        if model.phones.count <= 1, let phone = model.phones.first {
+            singlePhoneRow(phone)
+        } else {
+            phoneStrip
+        }
+    }
+
+    private func singlePhoneRow(_ phone: Phone) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "iphone")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
-            Text(model.device?.name ?? "Android")
+            Text(phone.name)
                 .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
-            Text("Android \(model.device?.android ?? "?")")
+            Text("Android \(phone.android)")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
-            Text((model.device?.transport ?? "—").uppercased())
-                .font(.system(size: 9, weight: .bold))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(Theme.green.opacity(0.14), in: Capsule())
-                .foregroundStyle(Theme.green)
+            if let level = phone.battery, phone.isConnected {
+                BatteryLabel(level: level, charging: phone.charging)
+            }
+            transportBadge(phone)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Theme.card.opacity(0.5))
+    }
+
+    private func transportBadge(_ phone: Phone) -> some View {
+        let tint = phone.isConnected ? Theme.green : Color.secondary
+        return Text(phone.isConnected ? phone.transport.uppercased() : "OFFLINE")
+            .font(.system(size: 9, weight: .bold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(tint.opacity(0.14), in: Capsule())
+            .foregroundStyle(tint)
+    }
+
+    /// Several phones: a card per phone that doubles as the list filter.
+    private var phoneStrip: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Phones")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("\(model.connectedPhones.count) of \(model.phones.count) online")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                if model.phones.contains(where: { !$0.isConnected }) {
+                    Button("Forget offline") {
+                        if let id = phoneFilter, model.phone(id)?.isConnected == false { phoneFilter = nil }
+                        model.forgetDisconnectedPhones()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10))
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    filterChip(title: "All phones", subtitle: "\(model.phones.count) devices",
+                               color: .secondary, symbol: "square.stack", selected: phoneFilter == nil) {
+                        phoneFilter = nil
+                    }
+                    ForEach(model.phones) { phone in
+                        phoneCard(phone)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Theme.card.opacity(0.5))
+    }
+
+    private func phoneCard(_ phone: Phone) -> some View {
+        let color = PhonePalette.color(phone.colorIndex)
+        let battery = phone.battery.map { " · \($0)%\(phone.charging ? "⚡︎" : "")" } ?? ""
+        let subtitle = phone.isConnected
+            ? "\(phone.transport.uppercased())\(battery)"
+            : "Offline"
+        return filterChip(title: phone.name, subtitle: subtitle, color: color, symbol: "iphone",
+                          selected: phoneFilter == phone.id, dimmed: !phone.isConnected) {
+            phoneFilter = phoneFilter == phone.id ? nil : phone.id
+        }
+        .contextMenu {
+            Button("Show only this phone") { phoneFilter = phone.id }
+        }
+    }
+
+    private func filterChip(
+        title: String, subtitle: String, color: Color, symbol: String,
+        selected: Bool, dimmed: Bool = false, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: symbol)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(color)
+                        .frame(width: 24, height: 24)
+                        .background(color.opacity(0.14), in: Circle())
+                    if symbol == "iphone" {
+                        Circle()
+                            .fill(dimmed ? Color.secondary : Theme.green)
+                            .frame(width: 7, height: 7)
+                            .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                    }
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, 5)
+            .padding(.trailing, 10)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(selected ? color.opacity(0.16) : Color.secondary.opacity(0.07))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .strokeBorder(selected ? color.opacity(0.6) : .clear, lineWidth: 1)
+            )
+            .opacity(dimmed && !selected ? 0.55 : 1)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var filteredHistory: [CallRecord] {
+        guard let phoneFilter else { return model.history }
+        return model.history.filter { $0.phoneID == phoneFilter }
+    }
+
+    private var filteredNotifications: [AppNotification] {
+        guard let phoneFilter else { return model.notifications }
+        return model.notifications.filter { $0.phoneID == phoneFilter }
     }
 
     private var tabPicker: some View {
@@ -219,10 +428,10 @@ struct PopoverView: View {
 
     private var callsList: some View {
         VStack(spacing: 0) {
-            listHeader(title: "Recent calls", count: model.history.count, canClear: !model.history.isEmpty) {
+            listHeader(title: "Recent calls", count: filteredHistory.count, canClear: !model.history.isEmpty) {
                 model.clearHistory()
             }
-            if model.history.isEmpty {
+            if filteredHistory.isEmpty {
                 emptyState(
                     symbol: "phone.badge.checkmark",
                     title: "No calls yet",
@@ -231,10 +440,12 @@ struct PopoverView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(model.history) { record in
+                        ForEach(filteredHistory) { record in
                             CallRow(
                                 record: record,
-                                onCallBack: { model.callBack(record.number) },
+                                tag: showsPhoneTags ? phoneTag(record.phoneID, fallback: record.device) : nil,
+                                phones: model.connectedPhones,
+                                onCallBack: { phoneID in model.callBack(record.number, from: phoneID ?? record.phoneID) },
                                 onDelete: { model.removeHistory(record.id) }
                             )
                         }
@@ -250,12 +461,12 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             listHeader(
                 title: "App notifications",
-                count: model.notifications.count,
+                count: filteredNotifications.count,
                 canClear: !model.notifications.isEmpty
             ) {
                 model.clearNotifications()
             }
-            if model.notifications.isEmpty {
+            if filteredNotifications.isEmpty {
                 emptyState(
                     symbol: "bell.slash",
                     title: "No app notifications",
@@ -264,7 +475,7 @@ struct PopoverView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
-                        ForEach(model.notifications) { item in
+                        ForEach(filteredNotifications) { item in
                             notificationRow(item)
                         }
                     }
@@ -418,7 +629,10 @@ struct PopoverView: View {
 
 private struct CallRow: View {
     let record: CallRecord
-    var onCallBack: () -> Void
+    var tag: PhoneTag?
+    var phones: [Phone]
+    /// nil = the phone the call came in on.
+    var onCallBack: (String?) -> Void
     var onDelete: () -> Void
 
     private var tint: Color {
@@ -453,9 +667,12 @@ private struct CallRow: View {
             ContactAvatar(photo: record.photo, tint: tint, symbol: symbol, size: 30)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(record.name ?? record.displayNumber)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(record.name ?? record.displayNumber)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                    if let tag { tag.layoutPriority(-1) }
+                }
                 if let name = record.name, !name.isEmpty {
                     Text("\(record.displayNumber) · \(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
                         .font(.system(size: 9.5))
@@ -478,7 +695,7 @@ private struct CallRow: View {
                     .padding(.vertical, 3)
                     .background(Theme.red.opacity(0.12), in: Capsule())
             } else if record.state == .missed {
-                Button(action: onCallBack) {
+                Button { onCallBack(nil) } label: {
                     Label("Call back", systemImage: "phone.arrow.up.right")
                         .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(Theme.amber)
@@ -498,7 +715,17 @@ private struct CallRow: View {
         .contentShape(Rectangle())
         .background(Color.secondary.opacity(0.001))
         .contextMenu {
-            Button("Call back", action: onCallBack)
+            if phones.count > 1 {
+                Menu("Call back from") {
+                    ForEach(phones) { phone in
+                        Button(phone.id == record.phoneID ? "\(phone.name) (received on)" : phone.name) {
+                            onCallBack(phone.id)
+                        }
+                    }
+                }
+            } else {
+                Button("Call back") { onCallBack(nil) }
+            }
             Button("Copy number") {
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
@@ -526,6 +753,9 @@ extension PopoverView {
                             .tracking(0.5)
                             .foregroundStyle(Theme.blue)
                             .lineLimit(1)
+                        if showsPhoneTags, let tag = phoneTag(item.phoneID, fallback: item.device) {
+                            tag.layoutPriority(-1)
+                        }
                         Spacer()
                         Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
                             .font(.system(size: 9))
@@ -621,6 +851,7 @@ extension PopoverView {
 struct IncomingCallView: View {
     let call: CallRecord
     let device: DeviceInfo?
+    var phoneCount: Int = 1
     let onDismiss: () -> Void
     let onCopy: () -> Void
     let onAnswer: () -> Void
@@ -635,6 +866,9 @@ struct IncomingCallView: View {
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(1.4)
                 Spacer()
+                if phoneCount > 1, let name = call.device {
+                    PhoneTag(name: name, color: .white, onDark: true)
+                }
                 Text(call.transport.uppercased())
                     .font(.system(size: 9, weight: .bold))
                     .tracking(0.8)
@@ -765,6 +999,9 @@ struct MissedCallView: View {
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(1.3)
                 Spacer()
+                if let name = call.device {
+                    PhoneTag(name: name, color: .white, onDark: true)
+                }
                 Text(relativeFormatter.localizedString(for: call.startedAt, relativeTo: Date()))
                     .font(.system(size: 9.5))
                     .foregroundStyle(.white.opacity(0.6))
@@ -890,6 +1127,9 @@ struct NotificationView: View {
                 Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
                     .font(.system(size: 10))
                     .foregroundStyle(.white.opacity(0.55))
+                if let name = item.device {
+                    PhoneTag(name: name, color: .white, onDark: true)
+                }
                 Spacer()
                 Button("Copy", action: onCopy)
                     .buttonStyle(.plain)

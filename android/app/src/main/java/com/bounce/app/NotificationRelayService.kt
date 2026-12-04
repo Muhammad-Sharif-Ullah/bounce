@@ -17,7 +17,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class NotificationRelayService : NotificationListenerService() {
     companion object {
-        /** Set by BridgeService while the bridge is running. */
+        /** Set by BounceService while the bridge is running. */
         @Volatile
         var sink: ((NotificationEvent) -> Unit)? = null
 

@@ -139,8 +139,8 @@ adb shell "cmd notification post -t 'Alice' test 'Hello from WhatsApp'"
 android/                 Kotlin app (no third-party runtime deps)
   app/src/main/java/com/bounce/app/
     MainActivity.kt      setup UI, permissions, status, log
-    BridgeService.kt     foreground service, notification
-    BridgeClient.kt      TCP NDJSON client, USB/Wi-Fi failover
+    BounceService.kt     foreground service, notification
+    BounceClient.kt      TCP NDJSON client, USB/Wi-Fi failover
     CallMonitor.kt       PhoneStateListener → call events
     NotificationRelayService.kt   mirrors app notifications
     Discovery.kt         UDP broadcast discovery
@@ -148,9 +148,9 @@ android/                 Kotlin app (no third-party runtime deps)
     NotificationEvent.kt
 mac/                     Swift package (SwiftUI + AppKit + Network)
   Sources/BounceCore/
-    BridgeServer.swift   TCP listener, NDJSON framing
+    BounceServer.swift   TCP listener, NDJSON framing
     DiscoveryResponder.swift
-    BridgeModel.swift    observable state, call history
+    BounceModel.swift    observable state, call history
   Sources/BounceMenu/   menu bar app + floating alert
   Sources/bounce/       CLI listener
 scripts/simulate_call.py

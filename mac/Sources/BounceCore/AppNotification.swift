@@ -11,6 +11,8 @@ public struct AppNotification: Identifiable, Sendable, Equatable {
     public var notificationKey: String
     public var canReply: Bool
     public var iconData: Data?
+    public var phoneID: String?
+    public var device: String?
 
     public init(
         id: UUID = UUID(),
@@ -21,7 +23,9 @@ public struct AppNotification: Identifiable, Sendable, Equatable {
         receivedAt: Date = Date(),
         notificationKey: String = "",
         canReply: Bool = false,
-        iconData: Data? = nil
+        iconData: Data? = nil,
+        phoneID: String? = nil,
+        device: String? = nil
     ) {
         self.id = id
         self.app = app
@@ -32,6 +36,8 @@ public struct AppNotification: Identifiable, Sendable, Equatable {
         self.notificationKey = notificationKey
         self.canReply = canReply
         self.iconData = iconData
+        self.phoneID = phoneID
+        self.device = device
     }
 
     public var headline: String {

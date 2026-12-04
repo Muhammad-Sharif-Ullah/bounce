@@ -4,7 +4,7 @@ import SwiftUI
 import BounceCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let model = BridgeModel()
+    private let model = BounceModel()
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
     private var alertPanel: IncomingCallPanel?
@@ -132,10 +132,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             button.image = BrandIcon.menuBarImage(connected: model.isConnected)
         }
-        if let device = model.device {
-            button.toolTip = ringing
-                ? "Incoming call from \(model.activeCall?.displayNumber ?? "unknown")"
-                : "Bounce — \(device.name) via \(device.transport.uppercased())"
+        let phones = model.connectedPhones
+        if ringing, let call = model.activeCall {
+            let from = phones.count > 1 ? " on \(call.device ?? "phone")" : ""
+            button.toolTip = "Incoming call from \(call.name ?? call.displayNumber)\(from)"
+        } else if phones.count > 1 {
+            button.toolTip = "Bounce — \(phones.count) phones: " + phones.map(\.name).joined(separator: ", ")
+        } else if let device = model.device {
+            button.toolTip = "Bounce — \(device.name) via \(device.transport.uppercased())"
         } else {
             button.toolTip = "Bounce — waiting for phone"
         }
@@ -151,7 +155,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if alertPanel == nil { alertPanel = IncomingCallPanel() }
         alertPanel?.show(
             call: call,
-            device: model.device,
+            device: model.phone(call.phoneID)?.info,
+            phoneCount: model.connectedPhones.count,
             onDismiss: { [weak self] in
                 self?.alertPanel?.hide()
                 self?.stopRinging()
@@ -162,10 +167,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 pasteboard.setString(call.number, forType: .string)
             },
             onAnswer: { [weak self] in
-                self?.model.answerCall()
+                self?.model.answer(call)
             },
             onDecline: { [weak self] in
-                self?.model.hangUpCall()
+                self?.model.hangUp(call)
             }
         )
         if model.soundEnabled { ringtone.start() }
@@ -175,8 +180,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSLog("Bounce: call %@ %@", call.state.rawValue, call.number)
         updateStatusIcon()
         if call.state != .ringing {
-            alertPanel?.hide()
-            stopRinging()
+            // Another phone may still be ringing: keep alerting for that one.
+            if let other = model.ringingCalls.first {
+                handleRinging(other)
+            } else {
+                alertPanel?.hide()
+                stopRinging()
+            }
         }
         if call.state == .missed {
             showMissedCall(call)
@@ -189,7 +199,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             call: call,
             onCallBack: { [weak self] in
                 self?.missedPanel?.hide()
-                self?.model.callBack(call.number)
+                self?.model.callBack(call.number, from: call.phoneID)
             },
             onDismiss: { [weak self] in
                 self?.missedPanel?.hide()

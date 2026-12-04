@@ -11,6 +11,7 @@ final class IncomingCallPanel {
         let initial = IncomingCallView(
             call: CallRecord(number: "", state: .ringing, transport: "usb"),
             device: nil,
+            phoneCount: 1,
             onDismiss: {},
             onCopy: {},
             onAnswer: {},
@@ -39,6 +40,7 @@ final class IncomingCallPanel {
     func show(
         call: CallRecord,
         device: DeviceInfo?,
+        phoneCount: Int,
         onDismiss: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onAnswer: @escaping () -> Void,
@@ -47,6 +49,7 @@ final class IncomingCallPanel {
         hosting.rootView = IncomingCallView(
             call: call,
             device: device,
+            phoneCount: phoneCount,
             onDismiss: onDismiss,
             onCopy: onCopy,
             onAnswer: onAnswer,

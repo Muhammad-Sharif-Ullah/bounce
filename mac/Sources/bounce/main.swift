@@ -65,7 +65,7 @@ func paint(_ text: String, _ code: String) -> String {
     useColor ? "\u{001B}[\(code)m\(text)\u{001B}[0m" : text
 }
 
-let server = BridgeServer(port: options.port)
+let server = BounceServer(port: options.port)
 let discovery = DiscoveryResponder(tcpPort: options.port)
 
 server.onListening = { port in

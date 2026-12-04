@@ -6,7 +6,7 @@ import java.util.Date
 import java.util.Locale
 
 /** In-process state shared between the foreground service and the UI. */
-object BridgeState {
+object BounceState {
     @Volatile var running: Boolean = false
     @Volatile var status: String = "Idle"
     @Volatile var connected: Boolean = false

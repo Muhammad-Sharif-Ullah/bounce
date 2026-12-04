@@ -29,7 +29,7 @@ class CallMonitor(
         started = true
         @Suppress("DEPRECATION")
         telephony.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
-        BridgeState.log("Call monitoring active")
+        BounceState.log("Call monitoring active")
     }
 
     fun stop() {
@@ -48,7 +48,7 @@ class CallMonitor(
                 ringNumber = number
                 answered = false
                 answeredAt = 0L
-                BridgeState.log("Incoming call ${number ?: "(unknown)"}")
+                BounceState.log("Incoming call ${number ?: "(unknown)"}")
                 val contact = ContactLookup.lookup(context, number)
                 onEvent(
                     CallEvent(
@@ -64,7 +64,7 @@ class CallMonitor(
                 if (lastState == TelephonyManager.CALL_STATE_RINGING) {
                     answered = true
                     answeredAt = System.currentTimeMillis()
-                    BridgeState.log("Call answered ${number ?: ""}".trim())
+                    BounceState.log("Call answered ${number ?: ""}".trim())
                     val contact = ContactLookup.lookup(context, number)
                     onEvent(
                         CallEvent(
@@ -80,7 +80,7 @@ class CallMonitor(
             TelephonyManager.CALL_STATE_IDLE -> {
                 when {
                     lastState == TelephonyManager.CALL_STATE_RINGING && !answered -> {
-                        BridgeState.log("Missed call ${number ?: ""}".trim())
+                        BounceState.log("Missed call ${number ?: ""}".trim())
                         val contact = ContactLookup.lookup(context, number)
                         onEvent(
                             CallEvent(
@@ -97,7 +97,7 @@ class CallMonitor(
                         } else {
                             0
                         }
-                        BridgeState.log("Call ended ${number ?: ""} (${duration}s)".trim())
+                        BounceState.log("Call ended ${number ?: ""} (${duration}s)".trim())
                         onEvent(CallEvent("ended", number, duration))
                     }
                 }
