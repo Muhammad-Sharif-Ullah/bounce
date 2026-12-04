@@ -1,7 +1,7 @@
 import AppKit
 import AVFoundation
 
-/// Generated ringtone that loops until the call is answered, declined or
+/// Bundled ringtone (generated tone as a fallback) that loops until the call is answered, declined or
 /// dismissed. A watchdog restarts playback if the audio route changes or the
 /// player is interrupted.
 final class RingtonePlayer {
@@ -41,7 +41,7 @@ final class RingtonePlayer {
             player.play()
             return
         }
-        guard let data = Self.ringtoneWAV(), let created = try? AVAudioPlayer(data: data) else {
+        guard let created = Self.bundledPlayer() ?? Self.generatedPlayer() else {
             // Fall back to the system sound so the call is never silent.
             NSSound.beep()
             return
@@ -51,6 +51,18 @@ final class RingtonePlayer {
         created.prepareToPlay()
         created.play()
         player = created
+    }
+
+    /// The bundled ringtone (Contents/Resources/Ringtone.mp3).
+    private static func bundledPlayer() -> AVAudioPlayer? {
+        guard let url = Bundle.main.url(forResource: "Ringtone", withExtension: "mp3") else { return nil }
+        return try? AVAudioPlayer(contentsOf: url)
+    }
+
+    /// Generated fallback, used when running outside the app bundle.
+    private static func generatedPlayer() -> AVAudioPlayer? {
+        guard let data = ringtoneWAV() else { return nil }
+        return try? AVAudioPlayer(data: data)
     }
 
     // MARK: - WAV generation
