@@ -65,8 +65,18 @@ func paint(_ text: String, _ code: String) -> String {
     useColor ? "\u{001B}[\(code)m\(text)\u{001B}[0m" : text
 }
 
-let server = BounceServer(port: options.port)
-let discovery = DiscoveryResponder(tcpPort: options.port)
+// Shared identity and trust store in ~/Library/Application Support/Bounce/ (same as the menu app).
+// The CLI never opens pairing.
+let identity: DeviceIdentity
+do {
+    identity = try DeviceIdentity.loadOrCreate(commonName: Host.current().localizedName ?? "Mac")
+} catch {
+    FileHandle.standardError.write(Data("error: cannot load TLS identity: \(error)\n".utf8))
+    exit(1)
+}
+let server = BounceServer(port: options.port, identity: identity, trust: TrustStore())
+server.pairingOpen = { false }
+let discovery = DiscoveryResponder(tcpPort: options.port, fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
 
 server.onListening = { port in
     print("Bounce listening on 0.0.0.0:\(port)")
@@ -87,7 +97,7 @@ server.onError = { message in
     FileHandle.standardError.write(Data("error: \(message)\n".utf8))
 }
 
-server.onEvent = { message, peer in
+server.onMessage = { message, peer in
     if options.json {
         if let data = try? JSONEncoder().encode(message),
            let text = String(data: data, encoding: .utf8) {

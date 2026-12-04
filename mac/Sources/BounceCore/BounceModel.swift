@@ -29,8 +29,10 @@ public final class BounceModel: ObservableObject {
     private static let soundKey = "bounce.soundEnabled"
 
     public let port: UInt16
-    private let server: BounceServer
-    private let discovery: DiscoveryResponder
+    /// Nil only if the TLS identity could not be loaded; `start()` then reports the error.
+    private let server: BounceServer?
+    private let discovery: DiscoveryResponder?
+    private let identityError: String?
     /// Connection (`Peer.id`) → phone id, set by `hello`.
     private var phoneByConnection: [UUID: String] = [:]
     /// Phone id → its newest live connection.
@@ -49,8 +51,21 @@ public final class BounceModel: ObservableObject {
             soundEnabled = UserDefaults.standard.bool(forKey: Self.soundKey)
         }
         self.port = port
-        self.server = BounceServer(port: port)
-        self.discovery = DiscoveryResponder(tcpPort: port)
+        // Shared identity and trust store in ~/Library/Application Support/Bounce/.
+        // Pairing is wired up in the model later; until then no new phone can pair.
+        do {
+            let identity = try DeviceIdentity.loadOrCreate(commonName: Host.current().localizedName ?? "Mac")
+            let server = BounceServer(port: port, identity: identity, trust: TrustStore())
+            server.pairingOpen = { false }
+            self.server = server
+            self.discovery = DiscoveryResponder(tcpPort: port,
+                                                fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
+            self.identityError = nil
+        } catch {
+            self.server = nil
+            self.discovery = nil
+            self.identityError = "Cannot load TLS identity: \(error)"
+        }
         wireServer()
     }
 
@@ -58,13 +73,18 @@ public final class BounceModel: ObservableObject {
         guard !isListening else { return }
         statusText = "Starting…"
         lastError = nil
+        guard let server, let discovery else {
+            lastError = identityError
+            statusText = "Error"
+            return
+        }
         server.start()
         discovery.start()
     }
 
     public func stop() {
-        server.stop()
-        discovery.stop()
+        server?.stop()
+        discovery?.stop()
         isListening = false
         clientCount = 0
         phoneByConnection.removeAll()
@@ -161,7 +181,7 @@ public final class BounceModel: ObservableObject {
             return
         }
         showCommandStatus(status)
-        server.send(message, to: connection)
+        server?.send(message, to: connection)
     }
 
     private func showCommandStatus(_ text: String) {
@@ -188,6 +208,7 @@ public final class BounceModel: ObservableObject {
     // MARK: - Server wiring
 
     private func wireServer() {
+        guard let server else { return }
         server.onListening = { [weak self] _ in
             self?.isListening = true
             self?.statusText = "Listening on port \(self?.port ?? 0)"
@@ -204,7 +225,7 @@ public final class BounceModel: ObservableObject {
             self?.lastError = message
             self?.statusText = "Error"
         }
-        server.onEvent = { [weak self] message, peer in
+        server.onMessage = { [weak self] message, peer in
             self?.ingest(message, peer: peer)
         }
     }

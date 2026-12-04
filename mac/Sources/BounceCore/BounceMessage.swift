@@ -37,9 +37,19 @@ public struct BounceMessage: Codable, Sendable {
     /// Battery percent 0–100, in `hello` and `battery` messages.
     public var battery: Int?
     public var charging: Bool?
+    /// Pairing and file transfer fields (protocol v2).
+    public var id: String?
+    public var index: Int?
+    public var size: Int64?
+    public var mime: String?
+    public var mode: String?
+    public var proof: String?
+    public var files: [FileEntry]?
+
+    public static let protocolVersion = 2
 
     public init(
-        v: Int? = 1,
+        v: Int? = BounceMessage.protocolVersion,
         type: String,
         state: CallState? = nil,
         number: String? = nil,
@@ -63,7 +73,14 @@ public struct BounceMessage: Codable, Sendable {
         photo: String? = nil,
         deviceId: String? = nil,
         battery: Int? = nil,
-        charging: Bool? = nil
+        charging: Bool? = nil,
+        id: String? = nil,
+        index: Int? = nil,
+        size: Int64? = nil,
+        mime: String? = nil,
+        mode: String? = nil,
+        proof: String? = nil,
+        files: [FileEntry]? = nil
     ) {
         self.v = v
         self.type = type
@@ -90,6 +107,13 @@ public struct BounceMessage: Codable, Sendable {
         self.deviceId = deviceId
         self.battery = battery
         self.charging = charging
+        self.id = id
+        self.index = index
+        self.size = size
+        self.mime = mime
+        self.mode = mode
+        self.proof = proof
+        self.files = files
     }
 
     public func encodedLine() -> Data {
@@ -97,6 +121,21 @@ public struct BounceMessage: Codable, Sendable {
         encoder.outputFormatting = [.sortedKeys]
         let data = (try? encoder.encode(self)) ?? Data()
         return data + Data([0x0A])
+    }
+}
+
+/// One file in a `file_offer`.
+public struct FileEntry: Codable, Equatable, Sendable {
+    public var index: Int
+    public var name: String
+    public var size: Int64
+    public var mime: String?
+
+    public init(index: Int, name: String, size: Int64, mime: String? = nil) {
+        self.index = index
+        self.name = name
+        self.size = size
+        self.mime = mime
     }
 }
 
@@ -128,10 +167,13 @@ public struct Peer: Sendable, Hashable {
     /// Unique per TCP connection, so two USB phones (both loopback) stay apart.
     public let id: UUID
     public let host: String
+    /// SHA-256 of the phone's TLS client certificate (DER).
+    public let fingerprint: Data
 
-    public init(id: UUID = UUID(), host: String) {
+    public init(id: UUID = UUID(), host: String, fingerprint: Data) {
         self.id = id
         self.host = host
+        self.fingerprint = fingerprint
     }
 
     /// adb reverse forwards the phone's localhost connection to the Mac's

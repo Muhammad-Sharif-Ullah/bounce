@@ -6,11 +6,20 @@ import Network
 public final class DiscoveryResponder {
     public static let discoveryPort: UInt16 = 8766
     private let tcpPort: UInt16
+    private let fingerprintPrefix: String
     private let queue = DispatchQueue(label: "com.bounce.discovery")
     private var listener: NWListener?
 
-    public init(tcpPort: UInt16 = 8765) {
+    /// `fingerprintPrefix` is `Pairing.hexPrefix` of this Mac's certificate fingerprint, so the
+    /// phone can tell which Mac answered before it connects.
+    public init(tcpPort: UInt16 = 8765, fingerprintPrefix: String) {
         self.tcpPort = tcpPort
+        self.fingerprintPrefix = fingerprintPrefix
+    }
+
+    /// `BOUNCE:<port>:<fingerprint prefix>`
+    public static func reply(tcpPort: UInt16, fingerprintPrefix: String) -> String {
+        "BOUNCE:\(tcpPort):\(fingerprintPrefix)"
     }
 
     public func start() {
@@ -52,7 +61,7 @@ public final class DiscoveryResponder {
                 connection.cancel()
                 return
             }
-            let reply = Data("BOUNCE:\(self.tcpPort)".utf8)
+            let reply = Data(Self.reply(tcpPort: self.tcpPort, fingerprintPrefix: self.fingerprintPrefix).utf8)
             connection.send(content: reply, completion: .contentProcessed { _ in
                 connection.cancel()
             })
