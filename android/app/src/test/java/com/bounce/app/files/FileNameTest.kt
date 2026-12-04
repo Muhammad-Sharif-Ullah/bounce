@@ -26,14 +26,26 @@ class FileNameTest {
 
     @Test fun capNeverSplitsSurrogatePair() {
         val out = FileName.sanitize("📄".repeat(200) + ".txt")
-        assertEquals(120, out.codePointCount(0, out.length))
-        assertEquals("📄".repeat(116) + ".txt", out)
+        // 4-byte code points: the 200-byte cap binds before the 120 code point cap.
+        assertEquals(53, out.codePointCount(0, out.length))
+        assertEquals("📄".repeat(49) + ".txt", out)
     }
 
     @Test fun longExtensionIsJustCapped() {
         val out = FileName.sanitize("a." + "b".repeat(300))
         assertEquals(120, out.codePointCount(0, out.length))
         assertTrue(out.startsWith("a.bbb"))
+    }
+
+    @Test fun byteCapVectors() {
+        assertEquals("😀".repeat(49) + ".pdf", FileName.sanitize("😀".repeat(100) + ".pdf"))
+        assertEquals("漢".repeat(65) + ".txt", FileName.sanitize("漢".repeat(100) + ".txt"))
+    }
+
+    @Test fun truncatedStemTrimsTrailingSpacesAndDots() {
+        val out = FileName.sanitize("a".repeat(115) + " . . " + "b".repeat(50) + ".pdf")
+        assertEquals("a".repeat(115) + ".pdf", out)
+        assertEquals("file", FileName.sanitize(" . "))
     }
 
     @Test fun numbered() {

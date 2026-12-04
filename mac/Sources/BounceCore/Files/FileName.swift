@@ -5,6 +5,7 @@ import Foundation
 public enum FileName {
     static let maxLength = 120
     static let maxExtension = 20
+    static let maxBytes = 200
 
     /// Fixed whitespace set (not locale/OS dependent) so both platforms agree.
     private static func isSpace(_ v: UInt32) -> Bool {
@@ -24,18 +25,42 @@ public enum FileName {
         while let f = s.first, isSpace(f.value) { s.removeFirst() }
         while let l = s.last, isSpace(l.value) { s.removeLast() }
         while s.first == "." { s.removeFirst() }
-        if s.count > maxLength {
-            if let dot = s.lastIndex(of: "."), s.count - dot - 1 <= maxExtension {
-                let ext = Array(s[dot...])
-                s = Array(s[..<dot].prefix(maxLength - ext.count)) + ext
-            } else {
-                s = Array(s.prefix(maxLength))
-            }
-        }
+        s = cap(s)
         if s.isEmpty { return "file" }
         var out = String.UnicodeScalarView()
         out.append(contentsOf: s)
         return String(out)
+    }
+
+    private static func utf8Len(_ v: UInt32) -> Int {
+        v < 0x80 ? 1 : v < 0x800 ? 2 : v < 0x10000 ? 3 : 4
+    }
+
+    /// Caps at 120 code points and 200 UTF-8 bytes, keeping a short extension and
+    /// cutting the stem by whole code points. Only when it truncates, trailing
+    /// spaces/dots of the stem are trimmed; an emptied stem becomes "file".
+    private static func cap(_ s: [Unicode.Scalar]) -> [Unicode.Scalar] {
+        func bytes(_ x: [Unicode.Scalar]) -> Int { x.reduce(0) { $0 + utf8Len($1.value) } }
+        if s.count <= maxLength && bytes(s) <= maxBytes { return s }
+        var stem = s
+        var ext: [Unicode.Scalar] = []
+        if let dot = s.lastIndex(of: "."), s.count - dot - 1 <= maxExtension {
+            stem = Array(s[..<dot])
+            ext = Array(s[dot...])
+        }
+        let extBytes = bytes(ext)
+        var used = 0
+        var keep = 0
+        for c in stem {
+            let b = utf8Len(c.value)
+            if keep + ext.count + 1 > maxLength || used + b + extBytes > maxBytes { break }
+            used += b
+            keep += 1
+        }
+        stem = Array(stem.prefix(keep))
+        while let l = stem.last, l == " " || l == "." { stem.removeLast() }
+        if stem.isEmpty { stem = Array("file".unicodeScalars) }
+        return stem + ext
     }
 
     /// "photo.jpg", 1 -> "photo (1).jpg"; "archive.tar.gz" -> "archive.tar (1).gz".

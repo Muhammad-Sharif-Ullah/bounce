@@ -23,14 +23,28 @@ final class FileNameTests: XCTestCase {
 
     func testCapNeverSplitsSurrogatePair() {
         let out = FileName.sanitize(String(repeating: "📄", count: 200) + ".txt")
-        XCTAssertEqual(out.unicodeScalars.count, 120)
-        XCTAssertEqual(out, String(repeating: "📄", count: 116) + ".txt")
+        // 4-byte scalars: the 200-byte cap binds before the 120 code point cap.
+        XCTAssertEqual(out.unicodeScalars.count, 53)
+        XCTAssertEqual(out, String(repeating: "📄", count: 49) + ".txt")
     }
 
     func testLongExtensionIsJustCapped() {
         let out = FileName.sanitize("a." + String(repeating: "b", count: 300))
         XCTAssertEqual(out.unicodeScalars.count, 120)
         XCTAssertTrue(out.hasPrefix("a.bbb"))
+    }
+
+    func testByteCapVectors() {
+        XCTAssertEqual(FileName.sanitize(String(repeating: "😀", count: 100) + ".pdf"),
+                       String(repeating: "😀", count: 49) + ".pdf")
+        XCTAssertEqual(FileName.sanitize(String(repeating: "漢", count: 100) + ".txt"),
+                       String(repeating: "漢", count: 65) + ".txt")
+    }
+
+    func testTruncatedStemTrimsTrailingSpacesAndDots() {
+        let out = FileName.sanitize(String(repeating: "a", count: 115) + " . . " + String(repeating: "b", count: 50) + ".pdf")
+        XCTAssertEqual(out, String(repeating: "a", count: 115) + ".pdf")
+        XCTAssertEqual(FileName.sanitize(" . "), "file")
     }
 
     func testNumbered() {
