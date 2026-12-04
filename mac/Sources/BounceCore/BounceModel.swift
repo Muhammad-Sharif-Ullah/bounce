@@ -34,6 +34,9 @@ public final class BounceModel: ObservableObject {
     /// A phone pairing by code: the code to show on the Mac until both sides confirm. Set only
     /// once the phone has revealed the nonce it committed to (see `CodeAttempt`).
     @Published public private(set) var pendingCode: (peerID: UUID, phoneFingerprint: Data, code: String, name: String)?
+    /// File transfers in both directions, newest first. Updated on the main queue, at most
+    /// 10 times a second per transfer while bytes move.
+    @Published public private(set) var transfers: [FileTransfer] = []
 
     /// Fired exactly once when a call starts ringing.
     public var onRinging: ((CallRecord) -> Void)?
@@ -41,6 +44,8 @@ public final class BounceModel: ObservableObject {
     public var onCallChanged: ((CallRecord) -> Void)?
     /// Fired when a new app notification arrives.
     public var onNotification: ((AppNotification) -> Void)?
+    /// Fired once per file saved from a phone. Never opens the file.
+    public var onFileReceived: ((FileTransfer) -> Void)?
 
     private static let soundKey = "bounce.soundEnabled"
 
@@ -90,6 +95,8 @@ public final class BounceModel: ObservableObject {
     var makeNonce: () -> Data = Pairing.newNonce
     /// Phone id → certificate fingerprint of its newest trusted connection.
     private var fingerprintByPhone: [String: Data] = [:]
+    /// Transfers on file connections; saves into the download folder (`~/Downloads/Bounce`).
+    let fileTransfers: FileTransferManager
 
     public convenience init(port: UInt16 = 8765) {
         // Shared identity and trust store in ~/Library/Application Support/Bounce/.
@@ -97,7 +104,9 @@ public final class BounceModel: ObservableObject {
     }
 
     /// `discovery: false` leaves UDP discovery off (tests, so they never bind the live app's port).
-    init(port: UInt16, identityDirectory: URL, trustURL: URL, discovery: Bool = true) {
+    /// `downloadFolder` defaults to `~/Downloads/Bounce`, created on demand.
+    init(port: UInt16, identityDirectory: URL, trustURL: URL, discovery: Bool = true, downloadFolder: URL? = nil) {
+        self.fileTransfers = FileTransferManager(folder: downloadFolder ?? FileTransferManager.defaultFolder)
         if UserDefaults.standard.object(forKey: Self.soundKey) == nil {
             soundEnabled = true
         } else {
@@ -126,6 +135,7 @@ public final class BounceModel: ObservableObject {
         }
         loadTrustedPhones()
         wireServer()
+        wireFiles()
     }
 
     public func start() {
@@ -143,6 +153,7 @@ public final class BounceModel: ObservableObject {
 
     public func stop() {
         endPairing(failure: nil)
+        fileTransfers.cancelAll(fingerprint: nil)
         server?.stop()
         discovery?.stop()
         isListening = false
@@ -165,6 +176,7 @@ public final class BounceModel: ObservableObject {
         for fp in fingerprints {
             trust.remove(fingerprint: Pairing.hex(fp))
             server?.closeAll(fingerprint: fp)
+            fileTransfers.cancelAll(fingerprint: fp)
         }
         phones.removeAll { $0.id == phoneID }
         connectionByPhone[phoneID] = nil
@@ -641,7 +653,65 @@ public final class BounceModel: ObservableObject {
         server.onMessage = { [weak self] message, peer in
             self?.ingest(message, peer: peer)
         }
+        server.onFileConnection = { [weak self] file in
+            guard let self else { file.cancel(); return }
+            self.acceptFileConnection(file)
+        }
     }
+
+    // MARK: - Files
+
+    private func wireFiles() {
+        fileTransfers.onChange = { [weak self] list in self?.transfers = list }
+        fileTransfers.onReceived = { [weak self] transfer in self?.onFileReceived?(transfer) }
+    }
+
+    /// Takes over a trusted file connection (`file_push` / `file_fetch`). Internal for tests.
+    func acceptFileConnection(_ channel: FileChannel) {
+        // The server checked trust at the handshake; a phone forgotten since is turned away.
+        guard trust.isTrusted(channel.peer.fingerprint) else {
+            channel.cancel()
+            return
+        }
+        fileTransfers.handle(channel, phoneID: phoneID(forFingerprint: channel.peer.fingerprint))
+    }
+
+    /// The phone a certificate belongs to: from its `hello`, else from the trust store.
+    private func phoneID(forFingerprint fp: Data) -> String {
+        if let id = fingerprintByPhone.first(where: { $0.value == fp })?.key { return id }
+        if let entry = trust.entry(for: fp) { return Self.phoneID(deviceId: entry.deviceId, name: entry.name) }
+        return "fp:\(Pairing.hexPrefix(fp))"
+    }
+
+    /// Offers `urls` (regular files only) to a connected phone with `file_offer`. The phone
+    /// fetches each on its own connection within 10 minutes; only that phone can fetch them.
+    public func sendFiles(_ urls: [URL], to phoneID: String) {
+        guard let connection = connectionByPhone[phoneID], let fp = fingerprintByPhone[phoneID] else {
+            showCommandStatus("\(phone(phoneID)?.name ?? "Phone") is not connected")
+            return
+        }
+        guard let offer = fileTransfers.makeOffer(urls: urls, phoneID: phoneID, fingerprint: fp) else {
+            showCommandStatus("Only files can be sent")
+            return
+        }
+        server?.send(offer, to: connection)
+    }
+
+    /// Cancels a transfer: tells the phone with `file_cancel` and closes its file connection.
+    public func cancelTransfer(_ id: String) {
+        guard let row = fileTransfers.cancel(id) else { return }
+        if let connection = connectionByPhone[row.phoneID] {
+            server?.send(BounceMessage(type: "file_cancel", id: row.offerID, index: row.index), to: connection)
+        }
+    }
+
+    /// Removes finished, failed and cancelled rows from `transfers`.
+    public func clearFinishedTransfers() {
+        fileTransfers.clearFinished()
+    }
+
+    /// The phone files go to by default: the only or newest connected phone.
+    public var defaultFilePhoneID: String? { defaultPhoneID }
 
     /// Internal (not private) so tests can simulate a phone that disconnects.
     func connectionClosed(_ connection: UUID) {
@@ -695,6 +765,10 @@ public final class BounceModel: ObservableObject {
             updateBattery(message, phoneID: phoneByConnection[peer.id])
         case "notification":
             applyNotification(message, peer: peer)
+        case "file_cancel":
+            if let id = message.id {
+                fileTransfers.phoneCancelled(offerID: id, index: message.index, fingerprint: peer.fingerprint)
+            }
         case "result":
             let action = message.action ?? "command"
             let prefix = phones.count > 1 ? (phone(phoneByConnection[peer.id])?.name).map { "\($0): " } ?? "" : ""

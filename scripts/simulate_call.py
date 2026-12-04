@@ -7,6 +7,8 @@ SHA-256 of its certificate (`mac.fp`, lowercase hex) in --identity-dir.
 
   python3 scripts/simulate_call.py --pair     # pair by 6-digit code (open "Pair a phone" first)
   python3 scripts/simulate_call.py            # send a fake call as the paired simulator
+  python3 scripts/simulate_call.py --push a.pdf --push b.zip   # send files to the Mac in parallel
+  python3 scripts/simulate_call.py --fetch --out-dir /tmp/in   # accept the Mac's next file_offer
 """
 import argparse
 import base64
@@ -307,6 +309,180 @@ def simulate_call(args, identity):
     return 0
 
 
+# MARK: - Files
+
+CHUNK = 256 * 1024
+
+
+def read_exact(channel, count, sink):
+    """Reads exactly `count` raw bytes after the header line into `sink`; False on early close."""
+    if channel.buffer:
+        take = channel.buffer[:count]
+        channel.buffer = channel.buffer[count:]
+        sink(take)
+        count -= len(take)
+    channel.sock.settimeout(60)
+    while count > 0:
+        try:
+            chunk = channel.sock.recv(min(CHUNK, count))
+        except (ssl.SSLError, OSError):
+            return False
+        if not chunk:
+            return False
+        sink(chunk)
+        count -= len(chunk)
+    return True
+
+
+def push_file(args, identity, path, offer_id, index, results):
+    """One file on its own TLS connection: file_push header, the bytes, then wait for file_done."""
+    name = os.path.basename(path)
+    size = os.path.getsize(path)
+    started = time.time()
+    try:
+        channel = connect_paired(args, identity)
+    except SimError as exc:
+        results.append((name, False, str(exc), 0, 0.0))
+        return
+    try:
+        channel.send({"type": "file_push", "id": offer_id, "index": index, "name": name, "size": size,
+                      "mime": "application/octet-stream"})
+        sent = 0
+        with open(path, "rb") as f:
+            while sent < size:
+                if args.stall_after is not None and sent >= args.stall_after:
+                    print("stalled %s after %d bytes" % (name, sent), flush=True)
+                    while True:
+                        time.sleep(60)
+                block = f.read(CHUNK if args.stall_after is None else min(CHUNK, args.stall_after - sent))
+                if not block:
+                    break
+                channel.sock.sendall(block)
+                sent += len(block)
+        reply = channel.receive(timeout=120)
+        elapsed = max(time.time() - started, 1e-6)
+        if reply is None or reply.get("type") != "file_done":
+            results.append((name, False, "no file_done", sent, elapsed))
+        else:
+            results.append((name, reply.get("ok") is True, reply.get("message", ""), sent, elapsed))
+    except (ssl.SSLError, OSError, SimError) as exc:
+        results.append((name, False, str(exc), 0, time.time() - started))
+    finally:
+        channel.close()
+
+
+def report(kind, results):
+    ok = True
+    for name, success, message, count, elapsed in results:
+        rate = count / elapsed / 1e6 if elapsed > 0 else 0.0
+        print("%s file_done ok=%s name=%s bytes=%d seconds=%.3f MB/s=%.1f%s"
+              % (kind, success, name, count, elapsed, rate, (" message=" + message) if message else ""),
+              flush=True)
+        ok = ok and success
+    return 0 if ok else 1
+
+
+def push_files(args, identity):
+    """Pushes every --push file in parallel, one TLS connection each."""
+    import threading
+    import uuid
+    offer_id = str(uuid.uuid4())
+    results = []
+    started = time.time()
+    threads = [threading.Thread(target=push_file, args=(args, identity, path, offer_id, i, results))
+               for i, path in enumerate(args.push)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    total = sum(r[3] for r in results)
+    elapsed = max(time.time() - started, 1e-6)
+    print("push total bytes=%d seconds=%.3f MB/s=%.1f" % (total, elapsed, total / elapsed / 1e6), flush=True)
+    return report("push", results)
+
+
+def fetch_file(args, identity, offer_id, index, name, results):
+    """file_fetch on its own connection; saves to --out-dir and confirms with file_done."""
+    started = time.time()
+    try:
+        channel = connect_paired(args, identity)
+    except SimError as exc:
+        results.append((name, False, str(exc), 0, 0.0))
+        return
+    try:
+        channel.send({"type": "file_fetch", "id": offer_id, "index": index})
+        header = channel.receive(timeout=30)
+        if header is None:
+            results.append((name, False, "closed", 0, time.time() - started))
+            return
+        if header.get("type") == "file_done":
+            results.append((name, header.get("ok") is True, header.get("message", ""), 0, time.time() - started))
+            return
+        size = header.get("size")
+        if header.get("type") != "file_data" or not isinstance(size, int) or size < 0:
+            results.append((name, False, "expected file_data", 0, time.time() - started))
+            return
+        safe = os.path.basename(name) or "file"
+        target = os.path.join(args.out_dir, safe)
+        with open(target, "wb") as f:
+            complete = read_exact(channel, size, f.write)
+        if not complete:
+            os.unlink(target)
+            results.append((name, False, "connection closed early", 0, time.time() - started))
+            return
+        channel.send({"type": "file_done", "ok": True})
+        time.sleep(0.2)
+        results.append((name, True, "", size, max(time.time() - started, 1e-6)))
+    except (ssl.SSLError, OSError, SimError) as exc:
+        results.append((name, False, str(exc), 0, time.time() - started))
+    finally:
+        channel.close()
+
+
+def fetch_offered(args, identity):
+    """Connects like a phone, waits for a file_offer and fetches every file in parallel."""
+    import threading
+    if not args.out_dir:
+        raise SimError("--fetch needs --out-dir")
+    os.makedirs(args.out_dir, exist_ok=True)
+    control = connect_paired(args, identity)
+    try:
+        control.send({"type": "hello", "device": args.device, "deviceId": identity.device_id(),
+                      "android": "15", "transport": "usb", "ts": time.time()})
+        print("waiting for file_offer", flush=True)
+        while True:
+            message = control.receive(timeout=60)
+            if message is None:
+                raise SimError("the Mac closed the connection")
+            if message.get("type") == "file_offer":
+                break
+        offer_id = message.get("id")
+        results = []
+        threads = [threading.Thread(target=fetch_file,
+                                    args=(args, identity, offer_id, f.get("index"), f.get("name", "file"), results))
+                   for f in message.get("files", [])]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return report("fetch", results)
+    finally:
+        control.close()
+
+
+def fetch_raw(args, identity):
+    """Sends one file_fetch for --fetch-raw ID:INDEX and prints the Mac's first reply."""
+    offer_id, _, index = args.fetch_raw.rpartition(":")
+    channel = connect_paired(args, identity)
+    try:
+        channel.send({"type": "file_fetch", "id": offer_id, "index": int(index)})
+        reply = channel.receive(timeout=15)
+        print("fetch-raw reply:", json.dumps(reply), flush=True)
+        return 0
+    finally:
+        channel.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description="Simulate an Android phone calling a Mac")
     parser.add_argument("--host", default="127.0.0.1")
@@ -322,6 +498,14 @@ def main():
     parser.add_argument("--identity-dir", default=DEFAULT_IDENTITY_DIR,
                         help="client key, certificate and pinned Mac fingerprint (default: %(default)s)")
     parser.add_argument("--self-test", action="store_true", help="check the code computation and exit")
+    parser.add_argument("--push", action="append", metavar="FILE",
+                        help="send FILE to the Mac (repeatable; files go in parallel, one connection each)")
+    parser.add_argument("--stall-after", type=int, metavar="BYTES",
+                        help="with --push: stop sending after BYTES and hang (to test interrupted transfers)")
+    parser.add_argument("--fetch", action="store_true",
+                        help="connect, wait for a file_offer from the Mac and fetch every file into --out-dir")
+    parser.add_argument("--out-dir", help="with --fetch: where fetched files are saved")
+    parser.add_argument("--fetch-raw", metavar="ID:INDEX", help="send one file_fetch and print the reply")
     args = parser.parse_args()
 
     if args.self_test:
@@ -332,6 +516,12 @@ def main():
         identity.ensure()
         if args.pair:
             return pair(args, identity)
+        if args.push:
+            return push_files(args, identity)
+        if args.fetch:
+            return fetch_offered(args, identity)
+        if args.fetch_raw:
+            return fetch_raw(args, identity)
         while True:
             simulate_call(args, identity)
             if not args.loop:

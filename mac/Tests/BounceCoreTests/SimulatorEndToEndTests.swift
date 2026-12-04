@@ -28,7 +28,8 @@ final class SimulatorEndToEndTests: XCTestCase {
         macFingerprint = try DeviceIdentity.loadOrCreate(directory: macDir, commonName: "E2E Mac").fingerprint
         port = try Self.freePort()
         model = BounceModel(port: port, identityDirectory: macDir,
-                            trustURL: root.appendingPathComponent("trusted-phones.json"), discovery: false)
+                            trustURL: root.appendingPathComponent("trusted-phones.json"), discovery: false,
+                            downloadFolder: root.appendingPathComponent("Downloads/Bounce"))
         model.start()
         try waitUntil(5, "server listening") { self.model.isListening }
     }
@@ -185,7 +186,7 @@ final class SimulatorEndToEndTests: XCTestCase {
         var output: String { "stdout:\n\(stdout)\nstderr:\n\(stderr)" }
     }
 
-    private func launch(_ executable: String, _ arguments: [String]) throws -> Running {
+    func launch(_ executable: String, _ arguments: [String]) throws -> Running {
         let run = Running()
         run.process.executableURL = URL(fileURLWithPath: executable)
         run.process.arguments = arguments
@@ -201,7 +202,7 @@ final class SimulatorEndToEndTests: XCTestCase {
 
     /// Waits for the process to exit; on timeout it is killed and the test fails unless
     /// `killAfter` (then `timedOut` records it).
-    private func waitForExit(_ run: Running, _ timeout: TimeInterval, killAfter: Bool = false) throws {
+    func waitForExit(_ run: Running, _ timeout: TimeInterval, killAfter: Bool = false) throws {
         let deadline = Date().addingTimeInterval(timeout)
         while run.process.isRunning && Date() < deadline { spin() }
         if run.process.isRunning {
@@ -218,8 +219,8 @@ final class SimulatorEndToEndTests: XCTestCase {
 
     /// Polls `condition` on the main run loop (so model callbacks run) until it holds or the
     /// deadline passes. If `process` exits first, fails at once with its output.
-    private func waitUntil(_ timeout: TimeInterval, _ what: String, or process: Running? = nil,
-                           _ condition: () -> Bool) throws {
+    func waitUntil(_ timeout: TimeInterval, _ what: String, or process: Running? = nil,
+                   _ condition: () -> Bool) throws {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() {
             if let process, !process.process.isRunning {
@@ -236,7 +237,7 @@ final class SimulatorEndToEndTests: XCTestCase {
         }
     }
 
-    private func spin() { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+    func spin() { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
 
     struct TestError: Error, CustomStringConvertible {
         let description: String
