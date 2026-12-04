@@ -88,6 +88,7 @@ private let relativeFormatter: RelativeDateTimeFormatter = {
 
 struct PopoverView: View {
     @ObservedObject var model: BounceModel
+    var onPair: () -> Void
     var onQuit: () -> Void
 
     @State private var tab: Tab = .calls
@@ -114,6 +115,8 @@ struct PopoverView: View {
             if model.isConnected {
                 connectedBody
             } else {
+                // Paired phones stay listed while offline, so one can still be forgotten.
+                if !model.phones.isEmpty { deviceRow }
                 waitingBody
             }
             Divider()
@@ -287,10 +290,39 @@ struct PopoverView: View {
                 BatteryLabel(level: level, charging: phone.charging)
             }
             transportBadge(phone)
+            pairButton
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Theme.card.opacity(0.5))
+        .contextMenu {
+            Button("Forget phone…") { confirmForget(phone) }
+        }
+    }
+
+    private var pairButton: some View {
+        Button(action: onPair) {
+            Label("Pair a phone", systemImage: "plus")
+        }
+        .buttonStyle(.borderless)
+        .font(.system(size: 10))
+        .help("Show a QR code to pair another phone")
+    }
+
+    /// Unpairs a phone after the user confirms: it must pair again to reconnect.
+    private func confirmForget(_ phone: Phone) {
+        let alert = NSAlert()
+        alert.messageText = "Forget \(phone.name)?"
+        alert.informativeText = "This Mac will stop trusting the phone and disconnect it. "
+            + "To use it again, pair it with a QR code or a pairing code."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Forget")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if phoneFilter == phone.id { phoneFilter = nil }
+        model.forget(phone.id)
     }
 
     private func transportBadge(_ phone: Phone) -> some View {
@@ -314,14 +346,7 @@ struct PopoverView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                 Spacer()
-                if model.phones.contains(where: { !$0.isConnected }) {
-                    Button("Forget offline") {
-                        if let id = phoneFilter, model.phone(id)?.isConnected == false { phoneFilter = nil }
-                        model.forgetDisconnectedPhones()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 10))
-                }
+                pairButton
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -352,6 +377,8 @@ struct PopoverView: View {
         }
         .contextMenu {
             Button("Show only this phone") { phoneFilter = phone.id }
+            Divider()
+            Button("Forget phone…") { confirmForget(phone) }
         }
     }
 
@@ -540,6 +567,15 @@ struct PopoverView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if model.phones.isEmpty {
+                Button(action: onPair) {
+                    Label("Pair a phone", systemImage: "qrcode")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
 
             step(

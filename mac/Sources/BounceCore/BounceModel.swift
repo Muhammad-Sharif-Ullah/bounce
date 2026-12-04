@@ -132,12 +132,6 @@ public final class BounceModel: ObservableObject {
         statusText = "Stopped"
     }
 
-    /// Drops offline phones that are not paired (paired ones stay listed until `forget`).
-    public func forgetDisconnectedPhones() {
-        let paired = pairedPhoneIDs
-        phones.removeAll { !$0.isConnected && !paired.contains($0.id) }
-    }
-
     /// Unpairs a phone: removes its trust, closes its connections and drops it from `phones`.
     public func forget(_ phoneID: String) {
         var fingerprints = trust.phones
@@ -385,12 +379,6 @@ public final class BounceModel: ObservableObject {
                                 isConnected: false, connectedAt: .distantPast, colorIndex: nextColorIndex))
             nextColorIndex += 1
         }
-    }
-
-    private var pairedPhoneIDs: Set<String> {
-        var ids = Set(trust.phones.map { Self.phoneID(deviceId: $0.deviceId, name: $0.name) })
-        for (id, fp) in fingerprintByPhone where trust.isTrusted(fp) { ids.insert(id) }
-        return ids
     }
 
     /// `Phone.id`: the phone's `deviceId`; older phone apps send none, so fall back to the name.

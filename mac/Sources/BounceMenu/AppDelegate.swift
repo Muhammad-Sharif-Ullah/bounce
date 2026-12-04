@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var alertPanel: IncomingCallPanel?
     private var notificationPanel: NotificationPanel?
     private var missedPanel: MissedCallPanel?
+    private let pairingWindow = PairingWindowController()
     private let ringtone = RingtonePlayer()
     private var cancellables = Set<AnyCancellable>()
 
@@ -83,7 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.animates = true
         popover.contentSize = NSSize(width: 380, height: 520)
         popover.contentViewController = NSHostingController(
-            rootView: PopoverView(model: model, onQuit: { NSApp.terminate(nil) })
+            rootView: PopoverView(
+                model: model,
+                onPair: { [weak self] in self?.showPairing() },
+                onQuit: { NSApp.terminate(nil) }
+            )
         )
     }
 
@@ -143,6 +148,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             button.toolTip = "Bounce — waiting for phone"
         }
+    }
+
+    private func showPairing() {
+        popover.performClose(nil)
+        pairingWindow.show(model: model)
     }
 
     // MARK: - Call alerts
