@@ -13,6 +13,16 @@ private final class SessionBox: @unchecked Sendable {
 }
 
 /// Observable state shared by the menu bar app and (optionally) other UIs.
+/// How a pairing window ended, shown briefly in the window before it closes.
+public enum PairingEnd: Equatable {
+    /// A phone paired (its name).
+    case paired(name: String)
+    /// Pairing failed and the window closed (e.g. the code-attempt lockout).
+    case failed(String)
+    /// The window reached 0:00.
+    case timedOut
+}
+
 public final class BounceModel: ObservableObject {
     @Published public private(set) var isListening = false
     @Published public private(set) var clientCount = 0
@@ -31,6 +41,11 @@ public final class BounceModel: ObservableObject {
     }
     /// The open pairing window, if any. Ends on expiry, on `closePairing()` or when a phone pairs.
     @Published public private(set) var pairing: PairingSession?
+    /// How the last pairing window ended, set before `pairing` turns nil so the window can show it
+    /// briefly. Nil while a window is open, and when it was closed on the Mac or by `stop()`.
+    @Published public private(set) var pairingEnded: PairingEnd?
+    /// A warning for the open pairing window (two phones tried to pair by code at once).
+    @Published public private(set) var pairingWarning: String?
     /// A phone pairing by code: the code to show on the Mac until both sides confirm. Set only
     /// once the phone has revealed the nonce it committed to (see `CodeAttempt`).
     @Published public private(set) var pendingCode: (peerID: UUID, phoneFingerprint: Data, code: String, name: String)?
@@ -219,11 +234,18 @@ public final class BounceModel: ObservableObject {
         return PairingURL.qrHosts(lan + other)
     }
 
-    /// The `bounce://pair?…` URL for the QR code while pairing is open.
+    /// The `bounce://pair?…` URL for the QR code while pairing is open; nil when this Mac has no
+    /// private IPv4 address to put in it (then only code pairing works).
     public var pairingURL: String? {
         guard let pairing else { return nil }
-        return PairingURL(name: macName, hosts: lanAddresses, port: port,
-                          fingerprint: pairing.macFingerprint, secret: pairing.secret).string
+        return Self.qrURL(name: macName, hosts: lanAddresses, port: port,
+                          fingerprint: pairing.macFingerprint, secret: pairing.secret)
+    }
+
+    /// The QR code's URL, or nil without hosts: a QR code with an empty `h` is never shown.
+    static func qrURL(name: String, hosts: [String], port: UInt16, fingerprint: Data, secret: Data) -> String? {
+        guard !hosts.isEmpty else { return nil }
+        return PairingURL(name: name, hosts: hosts, port: port, fingerprint: fingerprint, secret: secret).string
     }
 
     /// Opens a 120 s pairing window, replacing any older one.
@@ -237,12 +259,14 @@ public final class BounceModel: ObservableObject {
             return
         }
         if pairing != nil { endPairing(failure: "Pairing restarted on the Mac") }
+        pairingEnded = nil
+        pairingWarning = nil
         let session = PairingSession(macFingerprint: macFingerprint, duration: duration)
         sessionBox.set(session)
         pairing = session
         let work = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, self.pairing === session else { return }
-            self.endPairing(failure: "Pairing timed out")
+            self.endPairing(failure: "Pairing timed out", end: .timedOut)
         }
         expiryWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
@@ -260,7 +284,7 @@ public final class BounceModel: ObservableObject {
             return
         }
         guard let session = sessionBox.get(), session.isOpen() else {
-            endPairing(failure: "Pairing timed out")
+            endPairing(failure: "Pairing timed out", end: .timedOut)
             return
         }
         sendPairing(BounceMessage(type: "pair_confirm", ok: true), to: pending.peerID)
@@ -303,7 +327,11 @@ public final class BounceModel: ObservableObject {
                 if attempt.peerID == peer.id {
                     failCodePairing(peer, "Pairing failed")
                 } else {
-                    failPairing(peer, "Another phone is pairing with this Mac")
+                    // Two phones at once: one may be a MITM racing the real phone. Refuse the
+                    // newcomer and abort the holder too (it counts), so neither code is approved.
+                    failPairing(peer, Self.codeBusyMessage)
+                    pairingWarning = Self.codeSquatWarning
+                    abortCodeAttempt(reason: Self.codeBusyMessage)
                 }
                 return
             }
@@ -363,7 +391,7 @@ public final class BounceModel: ObservableObject {
             return
         }
         guard let session = sessionBox.get(), session.isOpen() else {
-            endPairing(failure: "Pairing timed out")
+            endPairing(failure: "Pairing timed out", end: .timedOut)
             return
         }
         guard message.ok == true else {
@@ -409,7 +437,8 @@ public final class BounceModel: ObservableObject {
         let failures = session?.recordFailedCodeAttempt() ?? 0
         if failures >= PairingSession.maxFailedCodeAttempts {
             NSLog("Bounce: %d code pairing attempts failed; closing the pairing window", failures)
-            endPairing(failure: Self.codeLockoutMessage)   // tells the holder, then clears everything
+            // Tells the holder, then clears everything; the window shows why it closed.
+            endPairing(failure: Self.codeLockoutMessage, end: .failed(Self.codeLockoutMessage))
             return
         }
         codeAttempt = nil
@@ -417,8 +446,12 @@ public final class BounceModel: ObservableObject {
         if let reason { failPairing(peerID: attempt.peerID, fingerprint: attempt.phoneFingerprint, reason) }
     }
 
-    /// Sent to the phone whose failure used up the window's code attempts.
-    static let codeLockoutMessage = "Pairing failed — open Pair a phone again"
+    /// Sent to the phone whose failure used up the window's code attempts, and shown on the Mac.
+    public static let codeLockoutMessage = "Pairing failed — open Pair a phone again"
+    /// Sent to both phones when a second one sends `pair` while another holds the code slot.
+    static let codeBusyMessage = "Another device is pairing with this Mac. Don't approve any code on the Mac; try again."
+    /// Shown in the pairing window after that.
+    public static let codeSquatWarning = "Two phones tried to pair at once — try again"
 
     private func sendPairing(_ message: BounceMessage, to peerID: UUID, andClose: Bool = false) {
         onPairingSend?(message, peerID)
@@ -456,6 +489,7 @@ public final class BounceModel: ObservableObject {
 
         // A different phone waiting in the code slot (QR pair won the race) is told why it loses.
         let loser = codeAttempt.flatMap { $0.peerID == peerID ? nil : $0.peerID }
+        pairingEnded = .paired(name: name)
         clearPairingState()
         let lost = BounceMessage(type: "paired", ok: false, message: "Another phone paired")
         let paired = BounceMessage(type: "paired", name: macName, ok: true)
@@ -473,9 +507,11 @@ public final class BounceModel: ObservableObject {
     }
 
     /// Ends the session. If a code pairing was in progress and `failure` is given, that phone is
-    /// told first; then every pairing-only connection is closed.
-    private func endPairing(failure: String?) {
+    /// told first; then every pairing-only connection is closed. `end` is published (before
+    /// `pairing` turns nil) for the window to show; nil closes the window at once.
+    private func endPairing(failure: String?, end: PairingEnd? = nil) {
         let pending = codeAttempt?.peerID
+        pairingEnded = end
         clearPairingState()
         let reply = failure.map { BounceMessage(type: "paired", ok: false, message: $0) }
         if let reply, let pending { onPairingSend?(reply, pending) }
@@ -495,6 +531,7 @@ public final class BounceModel: ObservableObject {
         sessionBox.set(nil)
         if pairing != nil { pairing = nil }
         if pendingCode != nil { pendingCode = nil }
+        if pairingWarning != nil { pairingWarning = nil }
         codeAttempt = nil
     }
 

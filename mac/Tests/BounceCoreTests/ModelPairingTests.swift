@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import BounceCore
 
@@ -305,34 +306,156 @@ final class ModelPairingTests: XCTestCase {
         XCTAssertNotEqual(try macNonce(sentTo: b), first)
     }
 
+    /// A second phone sending `pair` while one holds the code slot: both are turned away, the
+    /// holder's attempt counts, and the Mac warns. Neither can take over the slot.
     func testSecondPhoneCannotTakeOverPendingCode() throws {
         let model = makeObservedModel()
         model.openPairing()
+        let session = try XCTUnwrap(model.pairing)
         let peer = Peer(host: "h", fingerprint: phoneFp)
         let intruder = Peer(host: "h2", fingerprint: Data(64..<96))
 
         // Pending from `pair` on, before the nonce is revealed.
         let np = sendCommit(model, peer)
+        XCTAssertNil(model.pairingWarning)
         sendCommit(model, intruder, device: "Evil", deviceId: "d9")
-        XCTAssertTrue(failed(intruder))
+        XCTAssertTrue(sentTo(intruder).contains { $0.type == "paired" && $0.ok == false && $0.message == BounceModel.codeBusyMessage })
         XCTAssertFalse(sentTo(intruder).contains { $0.type == "pair_code" })
+        // The holder is aborted too, and told the same; the attempt counts.
+        XCTAssertTrue(sentTo(peer).contains { $0.type == "paired" && $0.ok == false && $0.message == BounceModel.codeBusyMessage })
+        XCTAssertEqual(session.failedCodeAttempts, 1)
+        XCTAssertEqual(model.pairingWarning, BounceModel.codeSquatWarning)
+        XCTAssertNotNil(model.pairing, "the window stays open below the cap")
 
-        // A reveal from the intruder is refused and leaves the first phone's attempt alone.
+        // The aborted holder's late reveal shows no code, and the intruder's is refused.
+        model.ingest(BounceMessage(type: "pair_nonce", nonce: Pairing.base64url(np)), peer: peer)
         model.ingest(BounceMessage(type: "pair_nonce", nonce: Pairing.base64url(Pairing.newNonce())), peer: intruder)
         XCTAssertNil(model.pendingCode)
-        XCTAssertFalse(failed(peer))
 
-        // And after the reveal.
-        model.ingest(BounceMessage(type: "pair_nonce", nonce: Pairing.base64url(np)), peer: peer)
-        XCTAssertEqual(model.pendingCode?.peerID, peer.id)
+        // After a reveal, a second phone still aborts the shown code.
         sent.removeAll()
+        let again = Peer(host: "h3", fingerprint: phoneFp)
+        try codePair(model, again)
+        XCTAssertEqual(model.pendingCode?.peerID, again.id)
         sendCommit(model, intruder, device: "Evil", deviceId: "d9")
         XCTAssertTrue(failed(intruder))
-        // pair_confirm from another connection does not count.
+        XCTAssertTrue(failed(again))
+        XCTAssertNil(model.pendingCode)
+        XCTAssertEqual(session.failedCodeAttempts, 2)
+        // pair_confirm from either connection does not trust anyone.
         model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: intruder)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: again)
         XCTAssertFalse(model.trust.isTrusted(phoneFp))
         XCTAssertFalse(model.trust.isTrusted(intruder.fingerprint))
-        XCTAssertEqual(model.pendingCode?.peerID, peer.id)
+    }
+
+    /// Squatting counts toward the 3-attempt cap: the third closes the window with the lockout.
+    func testSquattingCountsTowardTheCap() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        _ = commitThenClose(model, host: "m1")
+        _ = commitThenClose(model, host: "m2")
+        let holder = Peer(host: "h", fingerprint: phoneFp)
+        sendCommit(model, holder)
+        let intruder = Peer(host: "i", fingerprint: Data(64..<96))
+        sendCommit(model, intruder)
+        XCTAssertTrue(failed(intruder))
+        XCTAssertTrue(sentTo(holder).contains { $0.message == BounceModel.codeLockoutMessage })
+        XCTAssertNil(model.pairing)
+        XCTAssertEqual(model.pairingEnded, .failed(BounceModel.codeLockoutMessage))
+    }
+
+    func testNewWindowClearsTheWarning() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        sendCommit(model, Peer(host: "a", fingerprint: phoneFp))
+        sendCommit(model, Peer(host: "b", fingerprint: Data(64..<96)))
+        XCTAssertNotNil(model.pairingWarning)
+        model.openPairing()
+        XCTAssertNil(model.pairingWarning)
+    }
+
+    // MARK: - How the window ended (shown briefly before it closes)
+
+    func testLockoutPublishesFailedEnd() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        XCTAssertNil(model.pairingEnded)
+        for host in ["m1", "m2", "m3"] { _ = commitThenClose(model, host: host) }
+        XCTAssertNil(model.pairing)
+        XCTAssertEqual(model.pairingEnded, .failed(BounceModel.codeLockoutMessage))
+    }
+
+    func testQRPairPublishesPairedEnd() throws {
+        let model = makeModel()
+        model.openPairing()
+        _ = try qrPair(model, fp: phoneFp, deviceId: "d1")
+        XCTAssertEqual(model.pairingEnded, .paired(name: "Pixel 9"))
+    }
+
+    func testCodePairPublishesPairedEnd() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        let peer = Peer(host: "h", fingerprint: phoneFp)
+        try codePair(model, peer, device: "Pixel 8a")
+        let pending = try XCTUnwrap(model.pendingCode)
+        model.confirmCode(peerID: pending.peerID, code: pending.code)
+        model.ingest(BounceMessage(type: "pair_confirm", ok: true), peer: peer)
+        XCTAssertEqual(model.pairingEnded, .paired(name: "Pixel 8a"))
+    }
+
+    func testExpiryPublishesTimedOut() throws {
+        let model = makeModel()
+        model.openPairing(duration: 0.2)
+        let ended = expectation(description: "timed out")
+        let poll = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+            if model.pairing == nil && model.pairingEnded == .timedOut { ended.fulfill() }
+        }
+        defer { poll.invalidate() }
+        wait(for: [ended], timeout: 3)
+    }
+
+    func testClosingOnTheMacAndStopPublishNoEnd() throws {
+        let model = makeModel()
+        model.openPairing()
+        model.closePairing()
+        XCTAssertNil(model.pairing)
+        XCTAssertNil(model.pairingEnded)
+        model.openPairing()
+        model.stop()
+        XCTAssertNil(model.pairingEnded)
+    }
+
+    func testOpeningClearsTheLastEnd() throws {
+        let model = makeModel()
+        model.openPairing()
+        _ = try qrPair(model, fp: phoneFp, deviceId: "d1")
+        XCTAssertNotNil(model.pairingEnded)
+        model.openPairing()
+        XCTAssertNil(model.pairingEnded)
+        XCTAssertNotNil(model.pairing)
+    }
+
+    /// The window reads the reason when `pairing` turns nil, so it must be set by then.
+    func testEndIsSetBeforePairingIsCleared() throws {
+        let model = makeObservedModel()
+        model.openPairing()
+        var seen: [PairingEnd?] = []
+        let watch = model.$pairing.dropFirst().sink { value in
+            if value == nil { seen.append(model.pairingEnded) }
+        }
+        defer { watch.cancel() }
+        for host in ["m1", "m2", "m3"] { _ = commitThenClose(model, host: host) }
+        XCTAssertEqual(seen, [.failed(BounceModel.codeLockoutMessage)])
+    }
+
+    // MARK: - QR URL
+
+    func testNoQRURLWithoutAPrivateAddress() {
+        let fp = Data(0..<32), s = Data(repeating: 0x11, count: 16)
+        XCTAssertNil(BounceModel.qrURL(name: "Mac", hosts: [], port: 8765, fingerprint: fp, secret: s))
+        let url = BounceModel.qrURL(name: "Mac", hosts: ["192.168.1.5"], port: 8765, fingerprint: fp, secret: s)
+        XCTAssertTrue(url?.contains("h=192.168.1.5") ?? false)
     }
 
     func testWrongRevealFails() throws {

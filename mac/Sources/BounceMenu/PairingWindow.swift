@@ -6,14 +6,22 @@ import SwiftUI
 import BounceCore
 
 /// Floating window that pairs a phone: a QR code while pairing is open, then the 6-digit code to
-/// confirm when a phone pairs by code. Closing it ends the pairing session.
+/// confirm when a phone pairs by code. Closing it ends the pairing session. When the session ends
+/// by itself (paired, failed, timed out) the window shows why for `resultSeconds`, then hides.
 final class PairingWindowController {
+    /// How long the result ("Paired with …", a failure, "Pairing timed out") stays up.
+    static let resultSeconds: TimeInterval = 2.5
+
     private var panel: NSPanel?
     private weak var model: BounceModel?
     private var pairingWatch: AnyCancellable?
+    /// The pending hide after a result; cancelled when the window is shown again or hidden.
+    private var hideWork: DispatchWorkItem?
 
     func show(model: BounceModel) {
         self.model = model
+        hideWork?.cancel()
+        hideWork = nil
         if model.pairing == nil { model.openPairing() }
         // No identity: `openPairing` left the reason in `model.lastError`.
         guard model.pairing != nil else { return }
@@ -26,23 +34,46 @@ final class PairingWindowController {
         position(panel)
         panel.orderFrontRegardless()
 
-        // The session ends on expiry, when a phone pairs or on stop: the window goes with it.
-        // Delivery is async, so check the model again: a new session may have opened meanwhile.
+        // The session ends on expiry, when a phone pairs, on a failure or on stop: the window goes
+        // with it, after showing the reason if the model published one. Delivery is async, so
+        // check the model again: a new session may have opened meanwhile. The watch is dropped on
+        // the first end, so each session closes the window exactly once.
         pairingWatch = model.$pairing
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.model?.pairing == nil else { return }
-                self.hide()
+                guard let self, let model = self.model, model.pairing == nil else { return }
+                self.pairingWatch = nil
+                if model.pairingEnded != nil {
+                    self.hideAfterResult()
+                } else {
+                    self.hide()
+                }
             }
     }
 
-    /// The user closed the window: end the session too.
+    /// The user closed the window: end the session too (unless it already ended and the window
+    /// is only showing the result).
     func close() {
+        let open = model?.pairing != nil
         hide()
-        model?.closePairing()
+        if open { model?.closePairing() }
+    }
+
+    /// The view shows the result (it reads `pairingEnded` while `pairing` is nil); hide it later
+    /// unless a new session was opened in the meantime.
+    private func hideAfterResult() {
+        hideWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.model?.pairing == nil else { return }
+            self.hide()
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.resultSeconds, execute: work)
     }
 
     private func hide() {
+        hideWork?.cancel()
+        hideWork = nil
         pairingWatch = nil
         panel?.orderOut(nil)
     }
@@ -162,11 +193,15 @@ struct PairingView: View {
     let onClose: () -> Void
 
     var body: some View {
+        let url = model.pairingURL
         PairingCard(
             macName: model.macName,
-            url: model.pairingURL,
+            url: url,
+            noAddress: model.pairing != nil && url == nil,
             expiresAt: model.pairing?.expiresAt ?? Date(),
             pending: model.pendingCode.map { PendingPairing(peerID: $0.peerID, code: $0.code, name: $0.name) },
+            ended: model.pairing == nil ? model.pairingEnded : nil,
+            warning: model.pairingWarning,
             onPair: { peerID, code in model.confirmCode(peerID: peerID, code: code) },
             onCancel: { peerID in model.rejectCode(peerID: peerID) },
             onClose: onClose
@@ -186,16 +221,25 @@ struct PairingCard: View {
 
     let macName: String
     let url: String?
+    /// Pairing is open but the Mac has no private IPv4 address: no QR code, code pairing only.
+    var noAddress = false
     let expiresAt: Date
     let pending: PendingPairing?
+    /// Set once the session ended by itself: the card shows only the result.
+    var ended: PairingEnd? = nil
+    var warning: String? = nil
     let onPair: (UUID, String) -> Void
     let onCancel: (UUID) -> Void
     let onClose: () -> Void
 
+    static let noAddressText = "No network address — use Pair with code on your phone (or connect by USB and pair with code)"
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            if let pending {
+            if let ended {
+                PairingResult(end: ended)
+            } else if let pending {
                 CodeConfirmation(pending: pending, onPair: onPair, onCancel: onCancel)
             } else {
                 qrBody
@@ -232,13 +276,15 @@ struct PairingCard: View {
                 .font(.system(size: 10.5, weight: .bold))
                 .tracking(1.4)
             Spacer()
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(Self.countdown(until: expiresAt, now: context.date))
-                    .font(.system(size: 10, weight: .bold).monospacedDigit())
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.white.opacity(0.14), in: Capsule())
-                    .help("Pairing closes when this reaches 0:00")
+            if ended == nil {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Text(Self.countdown(until: expiresAt, now: context.date))
+                        .font(.system(size: 10, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.white.opacity(0.14), in: Capsule())
+                        .help("Pairing closes when this reaches 0:00")
+                }
             }
             Button(action: onClose) {
                 Image(systemName: "xmark")
@@ -257,7 +303,20 @@ struct PairingCard: View {
         VStack(spacing: 12) {
             Group {
                 // Shown at its own size (whole pixels per module), never resized.
-                if let url, let qr = QRCode.image(for: url, maxPoints: 220, scale: displayScale) {
+                if noAddress {
+                    // Never a QR code with an empty host list: the phone could only refuse it.
+                    VStack(spacing: 12) {
+                        Image(systemName: "wifi.slash")
+                            .font(.system(size: 30, weight: .medium))
+                            .foregroundStyle(Color(red: 0.08, green: 0.11, blue: 0.17).opacity(0.7))
+                        Text(Self.noAddressText)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(Color(red: 0.08, green: 0.11, blue: 0.17))
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(18)
+                } else if let url, let qr = QRCode.image(for: url, maxPoints: 220, scale: displayScale) {
                     Image(decorative: qr, scale: displayScale)
                         .interpolation(.none)
                 } else {
@@ -271,18 +330,29 @@ struct PairingCard: View {
             .background(.white, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             VStack(spacing: 4) {
-                Text("Scan with Bounce on your phone")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("Or on the phone tap **Pair with code**")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.75))
-                Text("This Mac appears as “\(macName)”")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .padding(.top, 2)
+                if !noAddress {
+                    Text("Scan with your phone's camera")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text("Or on the phone tap **Pair with code**")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.white.opacity(0.75))
+                }
+                if let warning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.3))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .padding(.top, 2)
+                } else {
+                    Text("This Mac appears as “\(macName)”")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.top, 2)
+                }
             }
             .multilineTextAlignment(.center)
         }
@@ -292,6 +362,54 @@ struct PairingCard: View {
     static func countdown(until end: Date, now: Date) -> String {
         let left = max(0, Int(end.timeIntervalSince(now).rounded(.up)))
         return String(format: "%d:%02d", left / 60, left % 60)
+    }
+}
+
+/// How the session ended, shown for a moment before the window hides.
+private struct PairingResult: View {
+    let end: PairingEnd
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Spacer(minLength: 0)
+            Image(systemName: symbol)
+                .font(.system(size: 46, weight: .medium))
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.system(size: 17, weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var text: String {
+        switch end {
+        case .paired(let name): return "Paired with \(name)"
+        case .failed(let message): return message
+        case .timedOut: return "Pairing timed out"
+        }
+    }
+
+    private var symbol: String {
+        switch end {
+        case .paired: return "checkmark.circle.fill"
+        case .failed: return "xmark.octagon.fill"
+        case .timedOut: return "clock"
+        }
+    }
+
+    private var tint: Color {
+        switch end {
+        case .paired: return Color(red: 0.24, green: 0.86, blue: 0.52)
+        case .failed: return Color(red: 1.0, green: 0.45, blue: 0.4)
+        case .timedOut: return .white.opacity(0.7)
+        }
     }
 }
 
