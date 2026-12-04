@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var alertPanel: IncomingCallPanel?
     private var notificationPanel: NotificationPanel?
     private var missedPanel: MissedCallPanel?
+    private var fileReceivedPanel: FileReceivedPanel?
     private let pairingWindow = PairingWindowController()
     private let ringtone = RingtonePlayer()
     private var cancellables = Set<AnyCancellable>()
@@ -102,6 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onNotification = { [weak self] item in
             self?.handleNotification(item)
         }
+        model.onFileReceived = { [weak self] transfer in
+            self?.handleFileReceived(transfer)
+        }
         model.objectWillChange
             .sink { [weak self] _ in
                 DispatchQueue.main.async {
@@ -161,6 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSLog("Bounce: ringing %@ via %@", call.number, call.transport)
         notificationPanel?.hide()
         missedPanel?.hide()
+        fileReceivedPanel?.hide()
         updateStatusIcon()
         if alertPanel == nil { alertPanel = IncomingCallPanel() }
         alertPanel?.show(
@@ -239,6 +244,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.soundEnabled {
             NSSound(named: NSSound.Name("Pop"))?.play()
         }
+    }
+
+    /// Shows the banner only; the file is opened only if the user clicks Open.
+    private func handleFileReceived(_ transfer: FileTransfer) {
+        guard case .done(let url?) = transfer.state else { return }
+        NSLog("Bounce: received %@", url.lastPathComponent)
+        if model.activeCall?.state == .ringing { return }
+        if fileReceivedPanel == nil { fileReceivedPanel = FileReceivedPanel() }
+        let device = model.phones.count > 1 ? model.phone(transfer.phoneID)?.name : nil
+        fileReceivedPanel?.show(url: url, transfer: transfer, device: device)
     }
 
     private func stopRinging() {

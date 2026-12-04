@@ -101,6 +101,7 @@ struct PopoverView: View {
     private enum Tab: Hashable {
         case calls
         case apps
+        case files
     }
 
     var body: some View {
@@ -248,10 +249,10 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             deviceRow
             tabPicker
-            if tab == .calls {
-                callsList
-            } else {
-                notificationsList
+            switch tab {
+            case .calls: callsList
+            case .apps: notificationsList
+            case .files: filesList
             }
         }
     }
@@ -442,6 +443,7 @@ struct PopoverView: View {
         Picker("", selection: $tab) {
             Text("Calls").tag(Tab.calls)
             Text(appsTabLabel).tag(Tab.apps)
+            Text(filesTabLabel).tag(Tab.files)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
@@ -452,6 +454,23 @@ struct PopoverView: View {
 
     private var appsTabLabel: String {
         model.unreadNotifications > 0 ? "Apps · \(model.unreadNotifications)" : "Apps"
+    }
+
+    private var filesTabLabel: String {
+        let moving = model.transfers.filter { !$0.state.isFinished }.count
+        return moving > 0 ? "Files · \(moving)" : "Files"
+    }
+
+    private var filesList: some View {
+        FilesView(
+            transfers: model.transfers,
+            phones: model.connectedPhones,
+            defaultPhoneID: phoneFilter ?? model.defaultFilePhoneID,
+            tag: { id in showsPhoneTags ? phoneTag(id, fallback: nil) : nil },
+            onSend: { urls, phoneID in model.sendFiles(urls, to: phoneID) },
+            onCancel: { id in model.cancelTransfer(id) },
+            onClear: { model.clearFinishedTransfers() }
+        )
     }
 
     private var callsList: some View {
