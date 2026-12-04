@@ -101,10 +101,10 @@ data class PairingUri(
                 // Only `n` is percent-encoded; "+" is a literal plus, not a space.
                 URLDecoder.decode((q["n"] ?: "").replace("+", "%2B"), "UTF-8")
             } catch (e: Exception) { return null }
-            val hosts = (q["h"] ?: "").split(",").filter { it.isNotEmpty() }
-            // Only LAN address literals: the phone never resolves names or contacts public hosts
-            // from a link that any web page could open.
-            if (hosts.isEmpty() || hosts.size > MAX_HOSTS || !hosts.all(::isPrivateLiteral)) return null
+            // Only LAN address literals are kept: the phone never resolves names or contacts public
+            // hosts from a link that any web page could open. Others are dropped, never contacted.
+            val hosts = (q["h"] ?: "").split(",").filter(::isPrivateLiteral).distinct().take(MAX_HOSTS)
+            if (hosts.isEmpty()) return null
             val port = q["p"]?.toIntOrNull() ?: return null
             if (port !in 1..65535) return null
             val fp = Pairing.fromBase64url(q["fp"] ?: return null) ?: return null

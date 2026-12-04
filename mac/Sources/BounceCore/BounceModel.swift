@@ -157,9 +157,12 @@ public final class BounceModel: ObservableObject {
     /// This Mac's name, as shown to phones.
     public var macName: String { Host.current().localizedName ?? "Mac" }
 
-    /// IPv4 addresses of interfaces that are up, excluding loopback and link-local.
+    /// Private IPv4 addresses (10/8, 172.16/12, 192.168/16) of interfaces that are up, Wi-Fi and
+    /// Ethernet (`en*`) first, at most `PairingURL.maxHosts`: the QR code's hosts. VPN, public,
+    /// loopback and link-local addresses are left out (see `PairingURL.qrHosts`).
     public var lanAddresses: [String] {
-        var result: [String] = []
+        var lan: [String] = []
+        var other: [String] = []
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return [] }
         defer { freeifaddrs(list) }
@@ -172,9 +175,9 @@ public final class BounceModel: ObservableObject {
             guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
                               nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let ip = String(cString: host)
-            if !ip.hasPrefix("169.254."), !result.contains(ip) { result.append(ip) }
+            if String(cString: ifa.ifa_name).hasPrefix("en") { lan.append(ip) } else { other.append(ip) }
         }
-        return result
+        return PairingURL.qrHosts(lan + other)
     }
 
     /// The `bounce://pair?…` URL for the QR code while pairing is open.

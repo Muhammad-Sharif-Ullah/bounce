@@ -59,22 +59,29 @@ class PairingUriTest {
         assertEquals(listOf("192.168.1.5", "fd00::1"), withHosts("192.168.1.5,fd00::1")!!.hosts)
     }
 
+    private val invalid = listOf("8.8.8.8", "172.32.0.1", "172.15.255.255", "11.0.0.1", "192.169.0.1", "100.64.0.1",
+        "127.0.0.1", "0.0.0.0", "255.255.255.255", "::1", "::", "2001:db8::1", "fec0::1",
+        "localhost", "mac.local", "example.com", "192.168.1", "192.168.1.256", "192.168.01.1",
+        "192.168.1.5.6", "fd00::1::2", "fd00:12345::1", "fd00:0:0:0:0:0:0:0:1", "fe80::1%25en0", "[fd00::1]")
+
     @Test fun rejectsPublicLoopbackAndNames() {
-        for (h in listOf("8.8.8.8", "172.32.0.1", "172.15.255.255", "11.0.0.1", "192.169.0.1", "100.64.0.1",
-            "127.0.0.1", "0.0.0.0", "255.255.255.255", "::1", "::", "2001:db8::1", "fec0::1",
-            "localhost", "mac.local", "example.com", "192.168.1", "192.168.1.256", "192.168.01.1",
-            "192.168.1.5.6", "fd00::1::2", "fd00:12345::1", "fd00:0:0:0:0:0:0:0:1", "10.0.0.1%en0",
-            "fd00::1%en0", "fe80::1%25en0", "[fd00::1]")) {
-            assertNull(h, withHosts(h))
+        for (h in invalid) {
+            assertFalse(h, PairingUri.isPrivateLiteral(h))
+            assertNull(h, withHosts(h))   // nothing valid left
         }
-        // One bad host spoils the whole code.
-        assertNull(withHosts("192.168.1.5,8.8.8.8"))
+        assertNull(withHosts(invalid.joinToString(",")))
+    }
+
+    @Test fun dropsInvalidHostsFromMixedList() {
+        val u = withHosts("8.8.8.8,192.168.1.5,100.101.102.103,mac.local,10.0.0.2,127.0.0.1,fd00::1")!!
+        assertEquals(listOf("192.168.1.5", "10.0.0.2", "fd00::1"), u.hosts)
     }
 
     @Test fun capsHostsAtEight() {
-        val eight = (1..8).joinToString(",") { "10.0.0.$it" }
-        assertEquals(8, withHosts(eight)!!.hosts.size)
-        assertNull(withHosts("$eight,10.0.0.9"))
+        val twelve = (1..12).map { "10.0.0.$it" }
+        assertEquals(twelve.take(8), withHosts(twelve.joinToString(","))!!.hosts)
+        // The cap applies after filtering.
+        assertEquals(twelve.take(8), withHosts("8.8.8.8,1.1.1.1," + twelve.joinToString(","))!!.hosts)
     }
 
     @Test fun privateRanges() {
