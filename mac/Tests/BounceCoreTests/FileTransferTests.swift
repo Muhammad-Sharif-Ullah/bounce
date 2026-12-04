@@ -405,6 +405,21 @@ final class FileTransferTests: XCTestCase {
         waitUntil("failed") { self.transfer(t.id)?.state == .failed("Not enough space") && ch.cancelled }
     }
 
+    func testFetchTimeoutAfterFileDataSendsNoFileDoneIntoTheStream() throws {
+        _ = connectPhone()
+        model.fileTransfers.idleTimeout = 0.3
+        let body = random(1000)
+        let src = try tempFile("a.bin", body)
+        model.sendFiles([src], to: "p1")
+        let t = try XCTUnwrap(model.transfers.first)
+        let ch = fetch(id: String(t.id.split(separator: "/")[0]), index: 0)
+        waitUntil("bytes") { ch.sentBody.count == body.count }
+        // The phone never confirms: the job times out after file_data was sent.
+        waitUntil("timed out") { self.transfer(t.id)?.state == .failed("Timed out") && ch.cancelled }
+        XCTAssertEqual(ch.sentBody, body, "no file_done line may follow the raw bytes")
+        XCTAssertEqual(ch.sentLines.filter { $0.type == "file_done" }.count, 0)
+    }
+
     func testFetchPhoneClosesWithoutConfirming() throws {
         _ = connectPhone()
         let src = try tempFile("a.bin", random(1000))

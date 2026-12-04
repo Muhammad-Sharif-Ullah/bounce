@@ -412,6 +412,9 @@ class TransferJob {
 
     var bytes: Int64 = 0
     private(set) var ended = false
+    /// False once raw bytes may be on the wire (after `file_data`): a `file_done` line would land
+    /// inside the phone's data stream, so failures then just close.
+    var canReply = true
     private var lastReport: UInt64 = 0
     private var lastActivity = DispatchTime.now()
     private var idleTimer: DispatchSourceTimer?
@@ -466,7 +469,8 @@ class TransferJob {
     }
 
     func fail(_ message: String, reply: Bool = true) {
-        finish(.failed(message), reply: reply ? BounceMessage(type: "file_done", ok: false, message: message) : nil)
+        let line = reply && canReply ? BounceMessage(type: "file_done", ok: false, message: message) : nil
+        finish(.failed(message), reply: line)
     }
 
     /// Ends the job once: cleans up, sends `reply` if any, closes the connection, reports `state`.
@@ -626,6 +630,7 @@ final class SendJob: TransferJob {
         let size = self.size, id = self.id
         DispatchQueue.main.async { [weak self] in self?.onSize?(id, size) }
         listen()
+        canReply = false
         channel.send(BounceMessage(type: "file_data", size: size).encodedLine()) { [weak self] error in
             guard let self else { return }
             self.queue.async {
