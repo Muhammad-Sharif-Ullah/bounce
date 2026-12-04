@@ -57,8 +57,13 @@ object Identity {
     /** SHA-256 of the identity certificate's DER. */
     fun fingerprint(): ByteArray = Pairing.fingerprint(ensure().encoded)
 
-    /** Always presents the keystore identity as the TLS client certificate. */
-    fun keyManager(): X509KeyManager {
+    @Volatile private var cachedKeyManager: X509KeyManager? = null
+
+    /** Always presents the keystore identity as the TLS client certificate. Built once, then cached. */
+    @Synchronized
+    fun keyManager(): X509KeyManager = cachedKeyManager ?: buildKeyManager().also { cachedKeyManager = it }
+
+    private fun buildKeyManager(): X509KeyManager {
         val cert = ensure()
         val key = keyStore().getKey(ALIAS, null) as PrivateKey
         return object : X509ExtendedKeyManager() {

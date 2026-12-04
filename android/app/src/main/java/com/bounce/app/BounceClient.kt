@@ -4,17 +4,15 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.bounce.app.security.Tls
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
-import java.net.ConnectException
-import java.net.NoRouteToHostException
 import java.net.Socket
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Keeps a mutual-TLS, newline-delimited JSON (protocol v2) connection to a paired Mac alive.
@@ -37,9 +35,12 @@ class BounceClient(
 
     private data class Target(val host: String, val port: Int, val transport: String, val mac: PairedMac)
 
-    private val queue = LinkedBlockingQueue<String>(64)
+    /** Survives failed attempts and reconnects; cleared only by [stop]. */
+    private val queue = OutboundQueue()
     @Volatile private var running = false
     @Volatile private var socket: Socket? = null
+    /** The raw socket of an attempt still connecting or handshaking, so [stop] can abort it. */
+    @Volatile private var connecting: Socket? = null
     @Volatile private var disconnected = true
     private var thread: Thread? = null
 
@@ -54,15 +55,21 @@ class BounceClient(
 
     fun stop() {
         running = false
+        try { connecting?.close() } catch (_: Exception) {}
         closeQuietly()
+        queue.clear()
         thread?.interrupt()
         thread = null
     }
 
     fun send(line: String) {
         if (!running) return
-        if (queue.size >= 48) queue.clear()
-        queue.offer(line)
+        if (!queue.offer(line)) {
+            // The Mac drops any connection that sends a line over 256 KiB.
+            Log.w(TAG, "Dropped outbound line of ${line.toByteArray(Charsets.UTF_8).size} bytes " +
+                "(limit ${OutboundQueue.MAX_LINE_BYTES})")
+            listener.onLog("Dropped an oversized message")
+        }
     }
 
     fun sendTestAlert() {
@@ -74,12 +81,13 @@ class BounceClient(
     }
 
     private fun loop() {
+        var backoff = MIN_BACKOFF_MS
         while (running) {
             val macs = prefs.pairedMacs().all()
             if (macs.isEmpty()) {
                 // Never fall back to an unpaired Mac; wait for pairing with the normal backoff.
                 listener.onStatus(NOT_PAIRED, false, "—", "—")
-                sleepQuietly(2000)
+                sleepQuietly(MIN_BACKOFF_MS)
                 continue
             }
             var reached = false
@@ -90,11 +98,12 @@ class BounceClient(
                 if (target.host in unreachable) continue
                 try {
                     listener.onStatus("Connecting to ${target.host}:${target.port}…", false, target.host, target.transport)
-                    pump(target)
-                    reached = true
-                    break
+                    // A handshake alone is not success: with TLS 1.3 the Mac can still reject
+                    // this phone right after it, so only a link that proved itself counts.
+                    reached = pump(target)
+                    if (reached) break
                 } catch (error: Exception) {
-                    if (error is ConnectException || error is NoRouteToHostException) unreachable += target.host
+                    if (error is Tls.ConnectFailure) unreachable += target.host
                     if (running) {
                         val reason = error.message ?: error.javaClass.simpleName
                         listener.onLog("${target.host}:${target.port} (${target.mac.name}) — $reason")
@@ -103,33 +112,43 @@ class BounceClient(
                     closeQuietly()
                 }
             }
-            if (!reached && running) {
+            if (reached) {
+                backoff = MIN_BACKOFF_MS
+            } else if (running) {
                 listener.onStatus("Searching for Mac…", false, "—", "—")
-                sleepQuietly(2000)
+                sleepQuietly(backoff)
+                backoff = minOf(backoff * 2, MAX_BACKOFF_MS)
             }
         }
         listener.onStatus("Stopped", false, "—", "—")
     }
 
-    private fun pump(target: Target) {
+    /**
+     * Runs one link until it drops. Returns true if it was established: the Mac sent a line
+     * (it answers the ping sent right after hello) or the link stayed up [ESTABLISHED_MS].
+     * Queued events are held until then, so a link the Mac rejects right away loses none.
+     */
+    private fun pump(target: Target): Boolean {
         val pin = fromHex(target.mac.fingerprint) ?: throw IllegalStateException("Bad stored fingerprint")
-        val connection = Tls.socket(target.host, target.port, pinned = pin)
+        val connection = try {
+            Tls.socket(target.host, target.port, pinned = pin, onConnecting = {
+                connecting = it
+                if (!running) it.close()
+            })
+        } finally {
+            connecting = null
+        }
         socket = connection
         disconnected = false
 
+        val heard = AtomicBoolean(false)
         val writer = BufferedWriter(OutputStreamWriter(connection.getOutputStream(), Charsets.UTF_8))
-        writeLine(writer, hello(target))
-        prefs.pairedMacs().touch(target.mac.fingerprint, target.host)
-        if (target.transport == "usb") prefs.usbFingerprint = target.mac.fingerprint
-        val label = target.mac.name.ifBlank { target.host }
-        listener.onStatus("Connected · ${target.transport.uppercase()} · $label", true, target.host, target.transport)
-        listener.onLog("Connected to $label at ${target.host}:${target.port} (${target.transport}, ${connection.session.protocol})")
-
         val reader = BufferedReader(InputStreamReader(connection.getInputStream(), Charsets.UTF_8))
         val readerThread = Thread({
             try {
                 while (running && !connection.isClosed) {
                     val line = reader.readLine() ?: break
+                    heard.set(true)
                     handleIncoming(line)
                 }
             } catch (_: Exception) {
@@ -144,20 +163,46 @@ class BounceClient(
         readerThread.isDaemon = true
         readerThread.start()
 
-        var lastPing = System.currentTimeMillis()
+        writeLine(writer, hello(target))
+        writeLine(writer, ping())
+        val opened = System.currentTimeMillis()
+        var lastPing = opened
+        var established = false
         while (running && !disconnected) {
-            val outbound = queue.poll(250, TimeUnit.MILLISECONDS)
-            if (outbound != null) writeLine(writer, outbound)
-
             val now = System.currentTimeMillis()
+            if (!established && (heard.get() || now - opened >= ESTABLISHED_MS)) {
+                established = true
+                prefs.pairedMacs().touch(target.mac.fingerprint, target.host)
+                if (target.transport == "usb") prefs.usbFingerprint = target.mac.fingerprint
+                val label = target.mac.name.ifBlank { target.host }
+                listener.onStatus("Connected · ${target.transport.uppercase()} · $label", true, target.host, target.transport)
+                listener.onLog("Connected to $label at ${target.host}:${target.port} " +
+                    "(${target.transport}, ${connection.session.protocol})")
+            }
+            if (established) {
+                // Peek, write, then remove: a write that fails leaves the line queued.
+                val outbound = queue.peek(250)
+                if (outbound != null) {
+                    writeLine(writer, outbound)
+                    queue.remove(outbound)
+                }
+            } else {
+                sleepQuietly(50)
+            }
             if (now - lastPing >= 15_000) {
-                writeLine(writer, """{"v":2,"type":"ping","ts":${now / 1000.0}}""")
+                writeLine(writer, ping())
                 lastPing = now
             }
         }
         readerThread.join(500)
-        if (running) listener.onLog("Link to ${target.host} closed")
+        if (running) {
+            listener.onLog(if (established) "Link to ${target.host} closed"
+                else "${target.host} closed the link before it was established")
+        }
+        return established
     }
+
+    private fun ping() = """{"v":2,"type":"ping","ts":${System.currentTimeMillis() / 1000.0}}"""
 
     /** Lazy, so USB is tried before the slower discovery probe runs. */
     private fun candidates(paired: List<PairedMac>): Sequence<Target> {
@@ -228,6 +273,7 @@ class BounceClient(
         writer.flush()
     }
 
+    /** Closes the current link. Never touches the outbound queue. */
     private fun closeQuietly() {
         disconnected = true
         try {
@@ -235,7 +281,6 @@ class BounceClient(
         } catch (_: Exception) {
         }
         socket = null
-        queue.clear()
     }
 
     private fun sleepQuietly(millis: Long) {
@@ -257,5 +302,9 @@ class BounceClient(
 
     companion object {
         const val NOT_PAIRED = "Not paired — pair with your Mac"
+        private const val TAG = "BounceClient"
+        private const val ESTABLISHED_MS = 5_000L
+        private const val MIN_BACKOFF_MS = 2_000L
+        private const val MAX_BACKOFF_MS = 30_000L
     }
 }

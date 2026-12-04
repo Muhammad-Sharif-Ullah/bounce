@@ -138,7 +138,7 @@ class BounceService : Service() {
                     .put("type", "result")
                     .put("action", action)
                     .put("ok", result == null)
-                result?.let { payload.put("message", it) }
+                result?.let { payload.put("message", it.take(OutboundQueue.MAX_TEXT)) }
                 client?.send(payload.toString())
                 BounceState.log(
                     if (result == null) "Command $action ok" else "Command $action failed: $result"
