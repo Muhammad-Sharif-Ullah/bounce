@@ -667,7 +667,7 @@ public final class BounceModel: ObservableObject {
         let connected = connectedPhones
         switch connected.count {
         case 0: return isConnected ? "Connecting…" : "Waiting for phone"
-        case 1: return "Connected · \(connected[0].transport.uppercased())"
+        case 1: return connected[0].transport.lowercased() == "usb" ? "Connected over USB" : "Connected over Wi-Fi"
         default: return "\(connected.count) phones connected"
         }
     }

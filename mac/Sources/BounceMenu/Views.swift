@@ -131,7 +131,7 @@ struct PopoverView: View {
             footer
         }
         .frame(width: 380, height: 520)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(PopoverGlass())
         .onChange(of: tab) { value in
             if value == .apps { model.markNotificationsRead() }
         }
@@ -310,11 +310,15 @@ struct PopoverView: View {
 
     private var pairButton: some View {
         Button(action: onPair) {
-            Label("Pair a phone", systemImage: "plus")
+            Image(systemName: "plus")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .background(Color.primary.opacity(0.10), in: Circle())
+                .contentShape(Circle())
         }
-        .buttonStyle(.borderless)
-        .font(.system(size: 10))
-        .help("Show a QR code to pair another phone")
+        .buttonStyle(.plain)
+        .help("Pair a phone")
+        .accessibilityLabel("Pair a phone")
     }
 
     /// Unpairs a phone after the user confirms: it must pair again to reconnect.
@@ -335,12 +339,16 @@ struct PopoverView: View {
 
     private func transportBadge(_ phone: Phone) -> some View {
         let tint = phone.isConnected ? Theme.green : Color.secondary
-        return Text(phone.isConnected ? phone.transport.uppercased() : "OFFLINE")
-            .font(.system(size: 9, weight: .bold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
+        let usb = phone.transport.lowercased() == "usb"
+        let symbol = !phone.isConnected ? "wifi.slash" : (usb ? "cable.connector" : "wifi")
+        let help = !phone.isConnected ? "Offline" : (usb ? "Connected over USB" : "Connected over Wi-Fi")
+        return Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .frame(width: 24, height: 20)
             .background(tint.opacity(0.14), in: Capsule())
             .foregroundStyle(tint)
+            .help(help)
+            .accessibilityLabel(help)
     }
 
     /// Several phones: a card per phone that doubles as the list filter.
@@ -1257,13 +1265,13 @@ struct VisualEffectBlur: NSViewRepresentable {
         view.material = material
         view.blendingMode = .behindWindow
         view.state = .active
-        view.maskImage = Self.mask(cornerRadius)
+        view.maskImage = cornerRadius > 0 ? Self.mask(cornerRadius) : nil
         return view
     }
 
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         view.material = material
-        view.maskImage = Self.mask(cornerRadius)
+        view.maskImage = cornerRadius > 0 ? Self.mask(cornerRadius) : nil
     }
 
     /// Stretchable rounded-rect mask, so the blur has the card's corners.
@@ -1277,6 +1285,17 @@ struct VisualEffectBlur: NSViewRepresentable {
         image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
         image.resizingMode = .stretch
         return image
+    }
+}
+
+/// Frosted backdrop for the menu-bar popover: blurs the desktop behind it, dark or light to
+/// match the system appearance.
+struct PopoverGlass: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VisualEffectBlur(material: scheme == .dark ? .hudWindow : .popover, cornerRadius: 0)
+            .ignoresSafeArea()
     }
 }
 
