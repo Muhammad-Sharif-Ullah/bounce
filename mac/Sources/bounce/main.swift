@@ -65,8 +65,19 @@ func paint(_ text: String, _ code: String) -> String {
     useColor ? "\u{001B}[\(code)m\(text)\u{001B}[0m" : text
 }
 
-let server = BounceServer(port: options.port)
-let discovery = DiscoveryResponder(tcpPort: options.port)
+// Shared identity and trust store in ~/Library/Application Support/Bounce/ (same as the menu app).
+// The CLI never opens pairing.
+let identity: DeviceIdentity
+do {
+    identity = try DeviceIdentity.loadOrCreate(commonName: Host.current().localizedName ?? "Mac")
+} catch {
+    FileHandle.standardError.write(Data("error: cannot load TLS identity: \(error)\n".utf8))
+    exit(1)
+}
+// `pairingOpen` keeps its default `{ false }`: only paired phones get past the TLS handshake.
+let trust = TrustStore()
+let server = BounceServer(port: options.port, identity: identity, trust: trust)
+let discovery = DiscoveryResponder(tcpPort: options.port, fingerprintPrefix: Pairing.hexPrefix(identity.fingerprint))
 
 server.onListening = { port in
     print("Bounce listening on 0.0.0.0:\(port)")
@@ -87,7 +98,7 @@ server.onError = { message in
     FileHandle.standardError.write(Data("error: \(message)\n".utf8))
 }
 
-server.onEvent = { message, peer in
+server.onMessage = { message, peer in
     if options.json {
         if let data = try? JSONEncoder().encode(message),
            let text = String(data: data, encoding: .utf8) {
@@ -137,6 +148,29 @@ server.onEvent = { message, peer in
     }
     fflush(stdout)
 }
+
+// Phones are paired in the menu app; pick up its changes every 5 s.
+let trustQueue = DispatchQueue(label: "com.bounce.trust-reload")
+var lastPairedCount: Int?
+func reportTrust() {
+    let count = trust.phones.count
+    defer { lastPairedCount = count }
+    guard count != lastPairedCount else { return }
+    if count == 0 {
+        print(paint("No paired phones — pair in the Bounce menu app", "33"))
+    } else if lastPairedCount != nil {
+        print("\(count) paired phone\(count == 1 ? "" : "s")")
+    }
+    fflush(stdout)
+}
+reportTrust()
+let trustTimer = DispatchSource.makeTimerSource(queue: trustQueue)
+trustTimer.schedule(deadline: .now() + 5, repeating: 5)
+trustTimer.setEventHandler {
+    trust.reload()
+    reportTrust()
+}
+trustTimer.resume()
 
 server.start()
 discovery.start()

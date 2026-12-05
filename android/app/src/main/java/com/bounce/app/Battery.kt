@@ -28,13 +28,17 @@ object Battery {
     }
 
     fun message(reading: Reading): String = JSONObject()
-        .put("v", 1)
+        .put("v", 2)
         .put("type", "battery")
         .put("battery", reading.level)
         .put("charging", reading.charging)
         .put("ts", System.currentTimeMillis() / 1000.0)
         .toString()
 
+    /** The phone's display name, sent as `device` in `hello` and `pair`. */
+    fun deviceName(): String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+
+    /** ANDROID_ID, sent as `deviceId` in `hello` and `pair`. */
     @SuppressLint("HardwareIds")
     fun deviceId(context: Context): String =
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: ""

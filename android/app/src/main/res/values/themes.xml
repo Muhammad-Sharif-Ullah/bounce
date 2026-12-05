@@ -7,4 +7,23 @@
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:windowLightStatusBar">false</item>
     </style>
+
+    <!-- Send to Mac sheet: a full-screen translucent window that draws its own scrim and
+         bottom sheet (not a floating dialog window, which some launchers frame). -->
+    <style name="Theme.Bounce.Sheet" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/card</item>
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+
+    <!-- Share target and permission prompt: no window of their own. -->
+    <style name="Theme.Bounce.Transparent" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

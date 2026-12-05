@@ -13,11 +13,14 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import com.bounce.app.files.TransferManager
 
 class BounceService : Service() {
     companion object {
         const val ACTION_START = "com.bounce.app.action.START"
         const val ACTION_STOP = "com.bounce.app.action.STOP"
+        /** From [ShareActivity]: files in clipData, with the read grant. */
+        const val ACTION_SEND_FILES = "com.bounce.app.action.SEND_FILES"
         private const val CHANNEL_ID = "bounce"
         private const val NOTIFICATION_ID = 42
 
@@ -37,10 +40,30 @@ class BounceService : Service() {
         fun stop(context: Context) {
             context.stopService(Intent(context, BounceService::class.java))
         }
+
+        /** The connected Mac's name, null when not connected. */
+        fun connectedMacName(): String? = instance?.client?.connectedMacName()
+
+        /**
+         * Restarts the client's candidate loop at once with its backoff reset, after a Mac was
+         * paired or forgotten. Does nothing if the bridge is not running. Off the main thread,
+         * since closing a TLS socket writes to the network.
+         */
+        fun reconnect() {
+            val client = instance?.client ?: return
+            Thread({ client.reconnect() }, "bounce-reconnect").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     private lateinit var prefs: Prefs
-    private var client: BounceClient? = null
+    /** Read by [reconnect] from the pairing thread. */
+    @Volatile private var client: BounceClient? = null
+    /** File transfers with the connected Mac; null while the bridge is stopped. */
+    @Volatile var transfers: TransferManager? = null
+        private set
     private var monitor: CallMonitor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -74,6 +97,11 @@ class BounceService : Service() {
                 stopBridge()
                 START_NOT_STICKY
             }
+            ACTION_SEND_FILES -> {
+                startBridge()
+                sendFiles(intent)
+                START_STICKY
+            }
             else -> {
                 startBridge()
                 START_STICKY
@@ -90,6 +118,8 @@ class BounceService : Service() {
         NotificationRelayService.sink = null
         monitor?.stop()
         monitor = null
+        transfers?.shutdown()
+        transfers = null
         client?.stop()
         client = null
         BounceState.running = false
@@ -134,17 +164,33 @@ class BounceService : Service() {
                 val result = runCatching { handleCommand(action, key, text, number) }
                     .getOrElse { it.message ?: "Command failed" }
                 val payload = org.json.JSONObject()
-                    .put("v", 1)
+                    .put("v", 2)
                     .put("type", "result")
                     .put("action", action)
                     .put("ok", result == null)
-                result?.let { payload.put("message", it) }
+                result?.let { payload.put("message", it.take(OutboundQueue.MAX_TEXT)) }
                 client?.send(payload.toString())
                 BounceState.log(
                     if (result == null) "Command $action ok" else "Command $action failed: $result"
                 )
             }
+
+            override fun onFileOffer(message: org.json.JSONObject) {
+                BounceState.log("Files offered by the Mac")
+                transfers?.onOffer(message)
+            }
+
+            override fun onFileCancel(id: String, index: Int) {
+                transfers?.cancel(id, index)
+            }
         })
+        transfers = TransferManager(
+            this,
+            connect = { bridge.openFileSocket() },
+            sendControl = { line, onWritten -> bridge.send(line, onWritten) },
+            macName = { bridge.connectedMacName() },
+            macFingerprint = { bridge.connectedFingerprint() },
+        )
         client = bridge
         bridge.start()
 
@@ -156,6 +202,18 @@ class BounceService : Service() {
         val callMonitor = CallMonitor(this) { event -> bridge.send(event.json()) }
         monitor = callMonitor
         callMonitor.start()
+    }
+
+    private fun sendFiles(intent: Intent) {
+        val clip = intent.clipData ?: return
+        val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+        val manager = transfers
+        if (manager == null || !BounceState.connected) {
+            android.widget.Toast.makeText(this, TransferManager.NOT_CONNECTED, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        BounceState.log("Sharing ${uris.size} file(s) with the Mac")
+        manager.push(uris)
     }
 
     /// Returns null on success or an error message.
@@ -182,6 +240,8 @@ class BounceService : Service() {
         NotificationRelayService.sink = null
         monitor?.stop()
         monitor = null
+        transfers?.shutdown()
+        transfers = null
         client?.stop()
         client = null
         BounceState.running = false

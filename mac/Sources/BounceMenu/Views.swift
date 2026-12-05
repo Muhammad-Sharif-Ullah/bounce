@@ -84,10 +84,18 @@ private let relativeFormatter: RelativeDateTimeFormatter = {
     return formatter
 }()
 
+/// "now" for anything under a minute old, or slightly in the future (the phone's clock can run
+/// a little ahead of the Mac's, which would otherwise read "in 0 sec"); "5 min ago" otherwise.
+func timeAgo(_ date: Date, now: Date = Date()) -> String {
+    if now.timeIntervalSince(date) < 60 { return "now" }
+    return relativeFormatter.localizedString(for: date, relativeTo: now)
+}
+
 // MARK: - Menu bar popover
 
 struct PopoverView: View {
     @ObservedObject var model: BounceModel
+    var onPair: () -> Void
     var onQuit: () -> Void
 
     @State private var tab: Tab = .calls
@@ -100,6 +108,7 @@ struct PopoverView: View {
     private enum Tab: Hashable {
         case calls
         case apps
+        case files
     }
 
     var body: some View {
@@ -114,13 +123,15 @@ struct PopoverView: View {
             if model.isConnected {
                 connectedBody
             } else {
+                // Paired phones stay listed while offline, so one can still be forgotten.
+                if !model.phones.isEmpty { deviceRow }
                 waitingBody
             }
             Divider()
             footer
         }
         .frame(width: 380, height: 520)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(PopoverGlass())
         .onChange(of: tab) { value in
             if value == .apps { model.markNotificationsRead() }
         }
@@ -245,10 +256,10 @@ struct PopoverView: View {
         VStack(spacing: 0) {
             deviceRow
             tabPicker
-            if tab == .calls {
-                callsList
-            } else {
-                notificationsList
+            switch tab {
+            case .calls: callsList
+            case .apps: notificationsList
+            case .files: filesList
             }
         }
     }
@@ -287,20 +298,57 @@ struct PopoverView: View {
                 BatteryLabel(level: level, charging: phone.charging)
             }
             transportBadge(phone)
+            pairButton
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Theme.card.opacity(0.5))
+        .contextMenu {
+            Button("Forget phone…") { confirmForget(phone) }
+        }
+    }
+
+    private var pairButton: some View {
+        Button(action: onPair) {
+            Image(systemName: "plus")
+                .font(.system(size: 11, weight: .semibold))
+                .frame(width: 24, height: 24)
+                .background(Color.primary.opacity(0.10), in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Pair a phone")
+        .accessibilityLabel("Pair a phone")
+    }
+
+    /// Unpairs a phone after the user confirms: it must pair again to reconnect.
+    private func confirmForget(_ phone: Phone) {
+        let alert = NSAlert()
+        alert.messageText = "Forget \(phone.name)?"
+        alert.informativeText = "This Mac will stop trusting the phone and disconnect it. "
+            + "To use it again, pair it with a QR code or a pairing code."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Forget")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        if phoneFilter == phone.id { phoneFilter = nil }
+        model.forget(phone.id)
     }
 
     private func transportBadge(_ phone: Phone) -> some View {
         let tint = phone.isConnected ? Theme.green : Color.secondary
-        return Text(phone.isConnected ? phone.transport.uppercased() : "OFFLINE")
-            .font(.system(size: 9, weight: .bold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
+        let usb = phone.transport.lowercased() == "usb"
+        let symbol = !phone.isConnected ? "wifi.slash" : (usb ? "cable.connector" : "wifi")
+        let help = !phone.isConnected ? "Offline" : (usb ? "Connected over USB" : "Connected over Wi-Fi")
+        return Image(systemName: symbol)
+            .font(.system(size: 11, weight: .semibold))
+            .frame(width: 24, height: 20)
             .background(tint.opacity(0.14), in: Capsule())
             .foregroundStyle(tint)
+            .help(help)
+            .accessibilityLabel(help)
     }
 
     /// Several phones: a card per phone that doubles as the list filter.
@@ -314,14 +362,7 @@ struct PopoverView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                 Spacer()
-                if model.phones.contains(where: { !$0.isConnected }) {
-                    Button("Forget offline") {
-                        if let id = phoneFilter, model.phone(id)?.isConnected == false { phoneFilter = nil }
-                        model.forgetDisconnectedPhones()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 10))
-                }
+                pairButton
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
@@ -352,6 +393,8 @@ struct PopoverView: View {
         }
         .contextMenu {
             Button("Show only this phone") { phoneFilter = phone.id }
+            Divider()
+            Button("Forget phone…") { confirmForget(phone) }
         }
     }
 
@@ -415,6 +458,7 @@ struct PopoverView: View {
         Picker("", selection: $tab) {
             Text("Calls").tag(Tab.calls)
             Text(appsTabLabel).tag(Tab.apps)
+            Text(filesTabLabel).tag(Tab.files)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
@@ -425,6 +469,24 @@ struct PopoverView: View {
 
     private var appsTabLabel: String {
         model.unreadNotifications > 0 ? "Apps · \(model.unreadNotifications)" : "Apps"
+    }
+
+    private var filesTabLabel: String {
+        let moving = model.transfers.filter { !$0.state.isFinished }.count
+        return moving > 0 ? "Files · \(moving)" : "Files"
+    }
+
+    private var filesList: some View {
+        FilesView(
+            transfers: model.transfers,
+            phones: model.connectedPhones,
+            defaultPhoneID: phoneFilter ?? model.defaultFilePhoneID,
+            tag: { id in showsPhoneTags ? phoneTag(id, fallback: nil) : nil },
+            status: model.commandStatus,
+            onSend: { urls, phoneID in model.sendFiles(urls, to: phoneID) },
+            onCancel: { id in model.cancelTransfer(id) },
+            onClear: { model.clearFinishedTransfers() }
+        )
     }
 
     private var callsList: some View {
@@ -540,6 +602,15 @@ struct PopoverView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if model.phones.isEmpty {
+                Button(action: onPair) {
+                    Label("Pair a phone", systemImage: "qrcode")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
             }
 
             step(
@@ -676,12 +747,12 @@ private struct CallRow: View {
                     if let tag { tag.layoutPriority(-1) }
                 }
                 if let name = record.name, !name.isEmpty {
-                    Text("\(record.displayNumber) · \(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
+                    Text("\(record.displayNumber) · \(stateText) · \(timeAgo(record.startedAt))")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 } else {
-                    Text("\(stateText) · \(relativeFormatter.localizedString(for: record.startedAt, relativeTo: Date()))")
+                    Text("\(stateText) · \(timeAgo(record.startedAt))")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
@@ -766,7 +837,7 @@ extension PopoverView {
                             tag.layoutPriority(-1)
                         }
                         Spacer()
-                        Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
+                        Text(timeAgo(item.receivedAt))
                             .font(.system(size: 9))
                             .foregroundStyle(.tertiary)
                         if hoveredNotification == item.id {
@@ -1028,7 +1099,7 @@ struct MissedCallView: View {
                 if let name = call.device {
                     PhoneTag(name: name, color: .white, onDark: true)
                 }
-                Text(relativeFormatter.localizedString(for: call.startedAt, relativeTo: Date()))
+                Text(timeAgo(call.startedAt))
                     .font(.system(size: 9.5))
                     .foregroundStyle(.white.opacity(0.6))
                 Button(action: onDismiss) {
@@ -1150,7 +1221,7 @@ struct NotificationView: View {
             Spacer(minLength: 0)
 
             HStack(spacing: 8) {
-                Text(relativeFormatter.localizedString(for: item.receivedAt, relativeTo: Date()))
+                Text(timeAgo(item.receivedAt))
                     .font(.system(size: 10))
                     .foregroundStyle(.white.opacity(0.55))
                 if let name = item.device {
@@ -1175,28 +1246,85 @@ struct NotificationView: View {
         }
         .padding(16)
         .frame(width: 380, height: 152, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.14, green: 0.19, blue: 0.28),
-                            Color(red: 0.05, green: 0.08, blue: 0.13)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .shadow(color: .black.opacity(0.4), radius: 20, y: 10)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(.white.opacity(0.12))
-        )
+        .background(FrostedCard(cornerRadius: 18))
         .padding(12)
     }
 }
 
+
+// MARK: - Frosted glass
+
+/// Live blur of whatever is behind the window. Always `.active`, because a non-activating panel
+/// is never the key window and SwiftUI materials would fall back to the flat inactive look.
+struct VisualEffectBlur: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var cornerRadius: CGFloat
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = .behindWindow
+        view.state = .active
+        view.maskImage = cornerRadius > 0 ? Self.mask(cornerRadius) : nil
+        return view
+    }
+
+    func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.material = material
+        view.maskImage = cornerRadius > 0 ? Self.mask(cornerRadius) : nil
+    }
+
+    /// Stretchable rounded-rect mask, so the blur has the card's corners.
+    private static func mask(_ radius: CGFloat) -> NSImage {
+        let edge = radius * 2 + 1
+        let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        image.resizingMode = .stretch
+        return image
+    }
+}
+
+/// Frosted backdrop for the menu-bar popover: blurs the desktop behind it, dark or light to
+/// match the system appearance.
+struct PopoverGlass: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        VisualEffectBlur(material: scheme == .dark ? .hudWindow : .popover, cornerRadius: 0)
+            .ignoresSafeArea()
+    }
+}
+
+/// Dark frosted-glass card: soft drop shadow, blurred backdrop, a light dark tint so white text
+/// stays readable on any wallpaper, and a hairline edge.
+struct FrostedCard: View {
+    var cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        ZStack {
+            // Only the shadow shows: the blur above samples the desktop, not this layer.
+            shape.fill(.black.opacity(0.35))
+                .shadow(color: .black.opacity(0.35), radius: 20, y: 10)
+            VisualEffectBlur(cornerRadius: cornerRadius)
+            shape.fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.10, green: 0.14, blue: 0.22).opacity(0.55),
+                        Color(red: 0.03, green: 0.05, blue: 0.09).opacity(0.70)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+            shape.strokeBorder(.white.opacity(0.16))
+        }
+    }
+}
 
 // MARK: - Remove button
 

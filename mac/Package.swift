@@ -13,5 +13,6 @@ let package = Package(
         .target(name: "BounceCore"),
         .executableTarget(name: "bounce", dependencies: ["BounceCore"]),
         .executableTarget(name: "BounceMenu", dependencies: ["BounceCore"]),
+        .testTarget(name: "BounceCoreTests", dependencies: ["BounceCore"]),
     ]
 )

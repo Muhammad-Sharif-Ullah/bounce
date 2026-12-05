@@ -3,7 +3,7 @@ PACKAGE := mac
 APP := mac/build/Bounce.app
 APK := android/app/build/outputs/apk/debug/app-debug.apk
 
-.PHONY: all app cli run listen apk install usb wifi simulate clean
+.PHONY: all app cli run listen apk install usb wifi simulate simulate-pair clean
 
 all: app apk
 
@@ -41,6 +41,10 @@ wifi: install
 ## Demo without a phone
 simulate:
 	python3 scripts/simulate_call.py
+
+## Pair the simulator by code first (open "Pair a phone" on the Mac)
+simulate-pair:
+	python3 scripts/simulate_call.py --pair
 
 clean:
 	rm -rf mac/.build mac/build android/app/build android/.gradle

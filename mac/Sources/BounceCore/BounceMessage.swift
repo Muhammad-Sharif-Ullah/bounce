@@ -37,9 +37,23 @@ public struct BounceMessage: Codable, Sendable {
     /// Battery percent 0–100, in `hello` and `battery` messages.
     public var battery: Int?
     public var charging: Bool?
+    /// Pairing and file transfer fields (protocol v2).
+    public var id: String?
+    public var index: Int?
+    public var size: Int64?
+    public var mime: String?
+    public var mode: String?
+    public var proof: String?
+    /// Code pairing: base64url SHA-256 of the phone's nonce, in `pair`.
+    public var commit: String?
+    /// Code pairing: base64url nonce, in `pair_code` (Mac's) and `pair_nonce` (phone's).
+    public var nonce: String?
+    public var files: [FileEntry]?
+
+    public static let protocolVersion = 2
 
     public init(
-        v: Int? = 1,
+        v: Int? = BounceMessage.protocolVersion,
         type: String,
         state: CallState? = nil,
         number: String? = nil,
@@ -63,7 +77,16 @@ public struct BounceMessage: Codable, Sendable {
         photo: String? = nil,
         deviceId: String? = nil,
         battery: Int? = nil,
-        charging: Bool? = nil
+        charging: Bool? = nil,
+        id: String? = nil,
+        index: Int? = nil,
+        size: Int64? = nil,
+        mime: String? = nil,
+        mode: String? = nil,
+        proof: String? = nil,
+        commit: String? = nil,
+        nonce: String? = nil,
+        files: [FileEntry]? = nil
     ) {
         self.v = v
         self.type = type
@@ -90,6 +113,15 @@ public struct BounceMessage: Codable, Sendable {
         self.deviceId = deviceId
         self.battery = battery
         self.charging = charging
+        self.id = id
+        self.index = index
+        self.size = size
+        self.mime = mime
+        self.mode = mode
+        self.proof = proof
+        self.commit = commit
+        self.nonce = nonce
+        self.files = files
     }
 
     public func encodedLine() -> Data {
@@ -100,17 +132,43 @@ public struct BounceMessage: Codable, Sendable {
     }
 }
 
+/// One file in a `file_offer`.
+public struct FileEntry: Codable, Equatable, Sendable {
+    public var index: Int
+    public var name: String
+    public var size: Int64
+    public var mime: String?
+
+    public init(index: Int, name: String, size: Int64, mime: String? = nil) {
+        self.index = index
+        self.name = name
+        self.size = size
+        self.mime = mime
+    }
+}
+
 /// Splits a byte stream into newline-delimited JSON strings.
+///
+/// A line longer than `maxLineLength` bytes (terminated or not) sets `overflowed`. The framer then
+/// discards its buffer and returns no further lines, so the caller should close the connection.
 public struct LineFramer {
     private var buffer = Data()
-    private let maxBuffer = 1_000_000
+    public let maxLineLength: Int
+    public private(set) var overflowed = false
 
-    public init() {}
+    public init(maxLineLength: Int = 1_000_000) {
+        self.maxLineLength = maxLineLength
+    }
 
+    /// Returns the complete lines in `data`. Lines that precede an overflow are still returned.
     public mutating func append(_ data: Data) -> [String] {
+        guard !overflowed else { return [] }
         buffer.append(data)
         var lines: [String] = []
         while let newline = buffer.firstIndex(of: 0x0A) {
+            if buffer.distance(from: buffer.startIndex, to: newline) > maxLineLength {
+                return overflow(lines)
+            }
             let lineData = buffer[buffer.startIndex..<newline]
             var line = String(decoding: lineData, as: UTF8.self)
             if line.hasSuffix("\r") { line.removeLast() }
@@ -119,7 +177,13 @@ public struct LineFramer {
             }
             buffer.removeSubrange(buffer.startIndex...newline)
         }
-        if buffer.count > maxBuffer { buffer.removeAll(keepingCapacity: false) }
+        if buffer.count > maxLineLength { return overflow(lines) }
+        return lines
+    }
+
+    private mutating func overflow(_ lines: [String]) -> [String] {
+        overflowed = true
+        buffer = Data()
         return lines
     }
 }
@@ -128,10 +192,13 @@ public struct Peer: Sendable, Hashable {
     /// Unique per TCP connection, so two USB phones (both loopback) stay apart.
     public let id: UUID
     public let host: String
+    /// SHA-256 of the phone's TLS client certificate (DER).
+    public let fingerprint: Data
 
-    public init(id: UUID = UUID(), host: String) {
+    public init(id: UUID = UUID(), host: String, fingerprint: Data) {
         self.id = id
         self.host = host
+        self.fingerprint = fingerprint
     }
 
     /// adb reverse forwards the phone's localhost connection to the Mac's

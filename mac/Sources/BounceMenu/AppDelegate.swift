@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var alertPanel: IncomingCallPanel?
     private var notificationPanel: NotificationPanel?
     private var missedPanel: MissedCallPanel?
+    private var fileReceivedPanel: FileReceivedPanel?
+    private let pairingWindow = PairingWindowController()
     private let ringtone = RingtonePlayer()
     private var cancellables = Set<AnyCancellable>()
 
@@ -25,6 +27,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopRinging()
         model.stop()
+    }
+
+    // MARK: - Share menu
+
+    /// `bounce-mac://send?p=<path>&p=…` from the share extension. Any app can open this URL, so
+    /// the user always confirms (and picks the phone) before anything is sent.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "bounce-mac" && url.host == "send" {
+            let paths = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.filter { $0.name == "p" }.compactMap(\.value) ?? []
+            confirmShare(paths.map { URL(fileURLWithPath: $0) })
+        }
+    }
+
+    private func confirmShare(_ urls: [URL]) {
+        let files = urls.filter {
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        let phones = model.connectedPhones
+        guard !files.isEmpty else {
+            alert.messageText = "Nothing to send"
+            alert.informativeText = "Bounce can send files, not folders."
+            alert.runModal()
+            return
+        }
+        guard !phones.isEmpty else {
+            alert.messageText = "No phone connected"
+            alert.informativeText = "Open Bounce on your phone, or pair one with Pair a phone."
+            alert.runModal()
+            return
+        }
+
+        let count = files.count == 1 ? "“\(files[0].lastPathComponent)”" : "\(files.count) files"
+        alert.messageText = phones.count == 1
+            ? "Send \(count) to \(phones[0].name)?"
+            : "Send \(count) to which phone?"
+        alert.informativeText = "Files arrive in Download/Bounce on the phone."
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Cancel")
+
+        var picker: NSPopUpButton?
+        if phones.count > 1 {
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+            popup.addItems(withTitles: phones.map(\.name))
+            if let index = phones.firstIndex(where: { $0.id == model.defaultFilePhoneID }) {
+                popup.selectItem(at: index)
+            }
+            alert.accessoryView = popup
+            picker = popup
+        }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let phone = phones[picker?.indexOfSelectedItem ?? 0]
+        model.sendFiles(files, to: phone.id)
     }
 
     /// Writes a LaunchAgent so the menu bar app returns after a restart.
@@ -83,7 +140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.animates = true
         popover.contentSize = NSSize(width: 380, height: 520)
         popover.contentViewController = NSHostingController(
-            rootView: PopoverView(model: model, onQuit: { NSApp.terminate(nil) })
+            rootView: PopoverView(
+                model: model,
+                onPair: { [weak self] in self?.showPairing() },
+                onQuit: { NSApp.terminate(nil) }
+            )
         )
     }
 
@@ -96,6 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         model.onNotification = { [weak self] item in
             self?.handleNotification(item)
+        }
+        model.onFileReceived = { [weak self] transfer in
+            self?.handleFileReceived(transfer)
         }
         model.objectWillChange
             .sink { [weak self] _ in
@@ -145,12 +209,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func showPairing() {
+        popover.performClose(nil)
+        pairingWindow.show(model: model)
+    }
+
     // MARK: - Call alerts
 
     private func handleRinging(_ call: CallRecord) {
         NSLog("Bounce: ringing %@ via %@", call.number, call.transport)
         notificationPanel?.hide()
         missedPanel?.hide()
+        fileReceivedPanel?.hide()
         updateStatusIcon()
         if alertPanel == nil { alertPanel = IncomingCallPanel() }
         alertPanel?.show(
@@ -229,6 +299,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if model.soundEnabled {
             NSSound(named: NSSound.Name("Pop"))?.play()
         }
+    }
+
+    /// Shows the banner only; the file is opened only if the user clicks Open.
+    private func handleFileReceived(_ transfer: FileTransfer) {
+        guard case .done(let url?) = transfer.state else { return }
+        NSLog("Bounce: received %@", url.lastPathComponent)
+        if model.activeCall?.state == .ringing { return }
+        if fileReceivedPanel == nil { fileReceivedPanel = FileReceivedPanel() }
+        let device = model.phones.count > 1 ? model.phone(transfer.phoneID)?.name : nil
+        fileReceivedPanel?.show(url: url, transfer: transfer, device: device)
     }
 
     private func stopRinging() {

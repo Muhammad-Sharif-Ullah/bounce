@@ -122,9 +122,12 @@ instructions (see mockup).
    Some camera apps (e.g. Google Lens) show such links as text instead of
    opening the app; on those phones the code path is the way to pair
    (owner accepted this fallback).
-3. Phone connects to one of the hosts (or USB loopback if available), pinning
+3. Phone connects to one of the hosts, pinning
    `fp` from the QR, presenting its own cert, and sends
    `{"v":2,"type":"pair","mode":"qr","proof":<HMAC-SHA256(S, macFp‖phoneFp)>,"device":…,"deviceId":…}`.
+   It never tries USB loopback in QR mode: with `adb reverse` off any app on
+   the phone can listen on `127.0.0.1:8765` and fire a `bounce://pair` link with
+   its own `fp` (code mode still may, since the user compares a code).
 4. Mac verifies the proof against the open session's `S`, stores the phone,
    replies `{"type":"paired","ok":true,"name":<mac name>}`. Phone stores the
    Mac. No user confirmation needed: possession of the on-screen secret is the
@@ -133,11 +136,43 @@ instructions (see mockup).
 **Code path (fallback, no camera)**
 1. On the phone: **"Pair with code"** in the app. It finds the Mac by
    discovery or manual IP, connects with TLS accepting the presented Mac cert
-   *for this session only*, and sends `{"type":"pair","mode":"code",…}`.
-2. Both sides compute `code = first 6 decimal digits of SHA-256("bounce-pair"‖macFp‖phoneFp)`
-   and display it. A MITM would substitute certificates and the two codes
-   would differ.
-3. User checks the codes match and taps **Pair** on both. Each side sends
+   *for this session only*, picks 16 fresh random bytes `Np` and sends
+   `{"v":2,"type":"pair","mode":"code","device":…,"deviceId":…,"commit":<base64url(SHA-256(Np))>}`.
+   A missing commit, or one that is not strict unpadded base64url of 32 bytes
+   (43 characters), fails the attempt (`paired ok:false`, "Pairing failed",
+   close).
+2. Mac stores the commit, picks 16 fresh random bytes `Nm` for this attempt
+   and replies `{"v":2,"type":"pair_code","nonce":<base64url(Nm)>}`. It shows
+   no code yet, but the phone already holds the one code slot. Another phone's
+   `pair` meanwhile is refused *and* aborts the holder's attempt (it counts
+   toward the cap below); both phones are told "Another device is pairing
+   with this Mac. Don't approve any code on the Mac; try again." and the Mac
+   warns "Two phones tried to pair at once — try again".
+3. Phone reveals `{"v":2,"type":"pair_nonce","nonce":<base64url(Np)>}`. The
+   Mac accepts exactly one `pair_nonce` per attempt, only after `pair_code`
+   and only from the pairing phone, and checks in constant time that `Np` is
+   16 bytes (strict base64url, 22 characters) and SHA-256(`Np`) equals the
+   commit; anything else fails as above.
+   A phone that gets `pair_code` without a valid 16-byte nonce fails too.
+4. Both sides compute `code` = big-endian UInt32 of the first 4 bytes of
+   SHA-256(UTF-8 `"bounce-pair-v2"` ‖ macFp ‖ phoneFp ‖ Np ‖ Nm), mod 1 000 000,
+   zero-padded to 6 digits, and display it: the phone right after sending
+   `pair_nonce`, the Mac right after checking it. A MITM substitutes
+   certificates on both legs, but it must commit to its `Np` towards the Mac
+   before it learns `Nm`, and it learns the phone's `Np` only after it sent
+   its own `Nm` to the phone (commitment-based short authentication string,
+   as in Bluetooth numeric comparison). The commitment alone is not enough:
+   on the Mac leg the MITM, once it has `Nm`, can compute the Mac's code
+   before revealing, and silently abort and reconnect for a fresh `Nm`
+   whenever it would not match the code the real phone shows. So **each
+   pairing window allows at most 3 failed code attempts**: every attempt that
+   got `pair_code` and then ends without success (closed connection before or
+   after the reveal, bad reveal, early or duplicate message, cancel or reject
+   on either side) counts against the window, and the third closes it
+   visibly ("Pairing failed — open Pair a phone again"); any later `pair` on
+   it is refused. A new window starts at 0. This bounds a MITM to about
+   3 × 10⁻⁶ per window, and each window needs the user to open it again.
+5. User checks the codes match and taps **Pair** on both. Each side sends
    `{"type":"pair_confirm","ok":true}`; only when both confirmations arrive
    do both store the other's fingerprint. Cancel / mismatch / timeout →
    nothing stored.
