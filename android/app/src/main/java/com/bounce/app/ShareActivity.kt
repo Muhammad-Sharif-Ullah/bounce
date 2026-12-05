@@ -183,7 +183,7 @@ class ShareActivity : Activity() {
             runOnUiThread {
                 if (isFinishing) return@runOnUiThread
                 val size = if (known && total > 0) " · " + Formatter.formatShortFileSize(this, total) else ""
-                summary.text = if (uris.size == 1 && name != null) "$name$size" else "${uris.size} files$size"
+                summary.text = if (uris.size == 1 && name != null) "$name$size" else (if (uris.size == 1) "1 file" else "${uris.size} files") + size
                 tiles.forEachIndexed { i, view ->
                     val bitmap = thumbs[i]
                     if (bitmap != null) view.setImageBitmap(bitmap)
