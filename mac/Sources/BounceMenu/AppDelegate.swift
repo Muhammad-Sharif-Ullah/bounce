@@ -29,6 +29,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.stop()
     }
 
+    // MARK: - Share menu
+
+    /// `bounce-mac://send?p=<path>&p=…` from the share extension. Any app can open this URL, so
+    /// the user always confirms (and picks the phone) before anything is sent.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "bounce-mac" && url.host == "send" {
+            let paths = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.filter { $0.name == "p" }.compactMap(\.value) ?? []
+            confirmShare(paths.map { URL(fileURLWithPath: $0) })
+        }
+    }
+
+    private func confirmShare(_ urls: [URL]) {
+        let files = urls.filter {
+            (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        let phones = model.connectedPhones
+        guard !files.isEmpty else {
+            alert.messageText = "Nothing to send"
+            alert.informativeText = "Bounce can send files, not folders."
+            alert.runModal()
+            return
+        }
+        guard !phones.isEmpty else {
+            alert.messageText = "No phone connected"
+            alert.informativeText = "Open Bounce on your phone, or pair one with Pair a phone."
+            alert.runModal()
+            return
+        }
+
+        let count = files.count == 1 ? "“\(files[0].lastPathComponent)”" : "\(files.count) files"
+        alert.messageText = phones.count == 1
+            ? "Send \(count) to \(phones[0].name)?"
+            : "Send \(count) to which phone?"
+        alert.informativeText = "Files arrive in Download/Bounce on the phone."
+        alert.addButton(withTitle: "Send")
+        alert.addButton(withTitle: "Cancel")
+
+        var picker: NSPopUpButton?
+        if phones.count > 1 {
+            let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 26))
+            popup.addItems(withTitles: phones.map(\.name))
+            if let index = phones.firstIndex(where: { $0.id == model.defaultFilePhoneID }) {
+                popup.selectItem(at: index)
+            }
+            alert.accessoryView = popup
+            picker = popup
+        }
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let phone = phones[picker?.indexOfSelectedItem ?? 0]
+        model.sendFiles(files, to: phone.id)
+    }
+
     /// Writes a LaunchAgent so the menu bar app returns after a restart.
     private func installLoginItemIfNeeded() {
         let bundlePath = Bundle.main.bundlePath

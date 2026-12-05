@@ -10,6 +10,17 @@
     <string>Bounce</string>
     <key>CFBundleDisplayName</key>
     <string>Bounce</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.bounce.mac.share</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>bounce-mac</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundlePackageType</key>
